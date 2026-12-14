@@ -1,0 +1,15 @@
+# Flutter
+.dart_tool/
+.flutter-plugins-dependencies
+build/
+coverage/
+test/failures/
+
+# Native
+rust/target/
+UnsealProto.xcframework/
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+.DS_Store

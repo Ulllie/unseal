@@ -1,0 +1,19 @@
+name: unseal
+description: Unlocks Bitwarden on a Mac from the phone.
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  cupertino_ui: ^1.1.1
+  flutter:
+    sdk: flutter
+  unseal_native:
+    path: packages/unseal_native
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0

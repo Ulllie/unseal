@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["unseal-mobile-ffi"]
+
+[profile.release]
+lto = true
+strip = "debuginfo"
+panic = "abort"
+opt-level = "z"
