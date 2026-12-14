@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:unseal/app.dart';
 import 'package:unseal/home/home_screen.dart';
 import 'package:unseal/home/swipe_to_unlock.dart';
-import 'package:unseal/sheets/parts.dart';
+import 'package:unseal/sheets/sheet_widgets.dart';
 import 'package:unseal/strings.dart';
 import 'package:unseal_native/unseal_native.dart';
 

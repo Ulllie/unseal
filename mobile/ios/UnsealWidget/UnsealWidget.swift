@@ -29,7 +29,7 @@ struct LauncherView: View {
     }
 }
 
-/// The Unseal mark in one colour. The geometry comes from `scripts/make-icons.swift`
+/// The Unseal mark in one colour. The geometry comes from `branding/make-icons.swift`
 /// (the Y axis goes up there and down here).
 struct Mark: View {
     private static let line = 0.115

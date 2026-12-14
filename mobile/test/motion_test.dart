@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:unseal/home/hero_view.dart';
+import 'package:unseal/motion/screen_motion.dart';
 import 'package:unseal/motion/spring.dart';
 
 /// Compares the animations with numbers taken from SwiftUI itself (scripts/swiftui-curves.swift).

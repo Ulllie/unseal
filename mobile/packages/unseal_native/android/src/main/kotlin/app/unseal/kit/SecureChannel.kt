@@ -46,7 +46,7 @@ class SecureChannel private constructor(private val transport: FrameTransport, p
                 }
                 // The IKpsk2 reply is exactly 48 bytes; anything shorter is an unencrypted refusal (a hint only, nothing is deleted).
                 if (reply.size < 48) {
-                    throw if (session) failed else ProtoBackend.preHandshakeError(reply)?.let(::pairingRefusal) ?: failed
+                    throw if (session) failed else ProtoBackend.decodePreHandshakeError(reply)?.let(::pairingRefusal) ?: failed
                 }
                 try { hs.readHandshake(reply) } catch (_: ProtoException) { throw failed }
                 if (!hs.isHandshakeFinished()) throw failed

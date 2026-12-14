@@ -3,7 +3,7 @@ import 'package:unseal_native/unseal_native.dart';
 
 import 'app.dart';
 import 'home/home_screen.dart';
-import 'sheets/parts.dart';
+import 'sheets/sheet_widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

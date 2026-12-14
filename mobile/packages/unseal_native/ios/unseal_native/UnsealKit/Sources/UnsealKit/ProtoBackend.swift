@@ -21,12 +21,6 @@ public protocol NoiseInitiator: AnyObject {
 
 public enum NoiseContext: Sendable {
     case pair, session
-    public var prologue: Data {
-        switch self {
-        case .pair: return Data("unseal/pair/v1".utf8)
-        case .session: return Data("unseal/session/v1".utf8)
-        }
-    }
 }
 
 public protocol ProtoBackend: Sendable {

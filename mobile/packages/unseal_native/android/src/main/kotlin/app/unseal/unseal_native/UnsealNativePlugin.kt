@@ -11,7 +11,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import app.unseal.kit.AppController
 import app.unseal.kit.AppController.Flow
-import app.unseal.kit.AppController.PairUi
+import app.unseal.kit.AppController.PairUI
 import app.unseal.kit.PairingRecord
 import app.unseal.kit.PairingSession.Known
 import app.unseal.kit.PairingStore
@@ -189,11 +189,11 @@ private class HostApi(context: Context, private val scope: CoroutineScope, priva
     }
 
     private fun pairing(): PairInfo = when (val p = model.pairUi) {
-        PairUi.Idle -> PairInfo(PairPhase.IDLE, noteIsSerious = false)
-        PairUi.Connecting -> PairInfo(PairPhase.CONNECTING, noteIsSerious = false)
-        PairUi.WaitingMac -> PairInfo(PairPhase.WAITING_FOR_MAC, noteIsSerious = false)
-        is PairUi.Failed -> PairInfo(PairPhase.FAILED, noteIsSerious = false, error = p.message)
-        is PairUi.Sas -> when (val k = p.known) {
+        PairUI.Idle -> PairInfo(PairPhase.IDLE, noteIsSerious = false)
+        PairUI.Connecting -> PairInfo(PairPhase.CONNECTING, noteIsSerious = false)
+        PairUI.WaitingMac -> PairInfo(PairPhase.WAITING_FOR_MAC, noteIsSerious = false)
+        is PairUI.Failed -> PairInfo(PairPhase.FAILED, noteIsSerious = false, error = p.message)
+        is PairUI.Sas -> when (val k = p.known) {
             Known.No -> PairInfo(PairPhase.COMPARE_CODES, code = p.code, noteIsSerious = false)
             is Known.SameKey -> PairInfo(PairPhase.COMPARE_CODES, code = p.code, note = "«${k.name}» уже добавлен. Прежнее сопряжение будет заменено новым.", noteIsSerious = false)
             is Known.OtherKey -> PairInfo(PairPhase.COMPARE_CODES, code = p.code, note = "Этот QR-код выдаёт себя за «${k.name}», но ключ у него другой. Так бывает, если Unseal на Mac настроили заново. Если вы этого не делали, нажмите «Не совпадают».", noteIsSerious = true)

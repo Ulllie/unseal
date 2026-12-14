@@ -1,7 +1,6 @@
 package app.unseal.kit
 
 import java.security.SecureRandom
-import kotlinx.coroutines.flow.firstOrNull
 import uniffi.unseal_proto.NoiseMode
 
 /** Two-step pairing: [start] → show the SAS → [confirm] (→ record) or [cancel]. */
@@ -38,7 +37,7 @@ class PairingSession(
             known = if (old.desktopStaticPub.contentEquals(inv.desktopStaticPub)) Known.SameKey(old.desktopName) else Known.OtherKey(old.desktopName)
         }
         // Every pairing gets new keys, also when the same Mac is paired again.
-        val ps = ProtoBackend.generateStaticKeys().also { pStatic = it }
+        val ps = ProtoBackend.generateStaticKeypair().also { pStatic = it }
         val uk = provider.createKey().also { unlockKey = it }
 
         val ch = SecureChannel.handshake(connect(inv), NoiseMode.PAIR, inv.pskQR, ps.priv, inv.desktopStaticPub)
@@ -58,7 +57,7 @@ class PairingSession(
         if (ch == null || inv == null || ps == null || uk == null) throw UnsealError.ProtocolViolation("not started")
         ch.send(PhoneMessage.PairConfirm)
         when (val m = within(macTimeoutMs, "ожидание подтверждения на Mac") { ch.receive() }) {
-            is DesktopMessage.Accepted -> {
+            is DesktopMessage.PairAccepted -> {
                 val acc = m.accept
                 if (!acc.desktopId.contentEquals(inv.desktopId)) throw UnsealError.ProtocolViolation("desktop_id mismatch")
                 val rec = PairingRecord(
@@ -98,20 +97,4 @@ class PairingSession(
         unlockKey?.let { provider.deleteKey(it.name) }
         unlockKey = null
     }
-
-    companion object {
-        /** Addresses from the QR code first, then mDNS (the `p=` tag derived from psk_qr). 3 s per address. */
-        suspend fun connect(net: LocalNetwork, inv: PairingInvite): FrameTransport {
-            var last: UnsealError = UnsealError.ConnectFailed("нет адресов")
-            for (a in inv.addresses.take(8)) {
-                val address = net.parseAddress(a) ?: continue
-                try { return net.connect(address, inv.port) } catch (e: UnsealError) { last = e }
-            }
-            val found = try {
-                within(5000, "mDNS") { net.services().firstOrNull { s -> s.txt["p"]?.let { ProtoBackend.matchesPairTag(inv.pskQR, it) } == true } }
-            } catch (_: UnsealError.Timeout) { null }
-            return net.connect(found ?: throw last)
-        }
-    }
 }
-

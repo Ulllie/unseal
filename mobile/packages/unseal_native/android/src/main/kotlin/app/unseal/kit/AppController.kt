@@ -92,15 +92,15 @@ class AppController(
     /** How many times in a row the key of a record has failed (per Mac). */
     private val keyFailures = mutableMapOf<String, Int>()
 
-    sealed interface PairUi {
-        data object Idle : PairUi
-        data object Connecting : PairUi
-        class Sas(val code: String, val known: PairingSession.Known) : PairUi
-        data object WaitingMac : PairUi
-        class Failed(val message: String) : PairUi
+    sealed interface PairUI {
+        data object Idle : PairUI
+        data object Connecting : PairUI
+        class Sas(val code: String, val known: PairingSession.Known) : PairUI
+        data object WaitingMac : PairUI
+        class Failed(val message: String) : PairUI
     }
 
-    var pairUi: PairUi = PairUi.Idle
+    var pairUi: PairUI = PairUI.Idle
         private set
     private var pairing: PairingSession? = null
     private var pairTask: Job? = null
@@ -361,21 +361,21 @@ class AppController(
     fun beginPairing(uri: String) {
         val provider = provider ?: return
         if (pairing != null) return
-        val ps = PairingSession(provider, store, phoneName()) { inv -> PairingSession.connect(net, inv) }
+        val ps = PairingSession(provider, store, phoneName()) { inv -> Connector.connectForPairing(net, inv) }
         pairing = ps
-        pairUi = PairUi.Connecting
+        pairUi = PairUI.Connecting
         changed()
-        pairStep(ps) { pairUi = PairUi.Sas(ps.start(uri), ps.known) }
+        pairStep(ps) { pairUi = PairUI.Sas(ps.start(uri), ps.known) }
     }
 
     fun confirmCodes() {
         val ps = pairing ?: return
-        if (pairUi !is PairUi.Sas) return
-        pairUi = PairUi.WaitingMac
+        if (pairUi !is PairUI.Sas) return
+        pairUi = PairUI.WaitingMac
         changed()
         pairStep(ps) {
             ps.confirm()
-            pairUi = PairUi.Idle
+            pairUi = PairUI.Idle
             pairing = null
             banner = "Mac добавлен"
             repairSuggested = null
@@ -390,7 +390,7 @@ class AppController(
             try {
                 step()
             } catch (e: UnsealError) {
-                if (pairing === ps) pairUi = PairUi.Failed(e.message)
+                if (pairing === ps) pairUi = PairUI.Failed(e.message)
             }
             changed()
         }
@@ -400,7 +400,7 @@ class AppController(
         val ps = pairing
         val task = pairTask
         pairing = null
-        pairUi = PairUi.Idle
+        pairUi = PairUI.Idle
         changed()
         if (ps != null) {
             scope.launch {

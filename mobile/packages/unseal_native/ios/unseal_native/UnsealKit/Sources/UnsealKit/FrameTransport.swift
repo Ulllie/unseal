@@ -40,19 +40,14 @@ public final class TCPFrameTransport: FrameTransport, @unchecked Sendable {
     /// Open the connection; 3 s timeout.
     public func connect(timeout: TimeInterval = 3) async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            let lock = NSLock(); let flag = Locked2()
-            @Sendable func finish(_ r: Result<Void, Error>) {
-                lock.lock(); defer { lock.unlock() }
-                guard !flag.done else { return }; flag.done = true
-                c.resume(with: r)
-            }
+            let once = Once(c)
             conn.stateUpdateHandler = { [weak self] st in
                 switch st {
-                case .ready: finish(.success(()))
-                case .failed(let e): finish(.failure(UnsealError.connectFailed("\(e)")))
+                case .ready: once.resume(.success(()))
+                case .failed(let e): once.resume(.failure(UnsealError.connectFailed("\(e)")))
                 case .waiting(let e): // no route or refused: do not wait forever
-                    finish(.failure(UnsealError.connectFailed("\(e)"))); self?.conn.cancel()
-                case .cancelled: finish(.failure(UnsealError.connectionClosed))
+                    once.resume(.failure(UnsealError.connectFailed("\(e)"))); self?.conn.cancel()
+                case .cancelled: once.resume(.failure(UnsealError.connectionClosed))
                 default: break
                 }
             }
@@ -60,9 +55,7 @@ public final class TCPFrameTransport: FrameTransport, @unchecked Sendable {
             // Cancel on timeout ONLY if the connection never became .ready:
             // an unconditional cancel() would drop an established connection after 3 s.
             queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
-                lock.lock(); let alreadyDone = flag.done; lock.unlock()
-                guard !alreadyDone else { return }
-                finish(.failure(UnsealError.timeout("connect"))); self?.conn.cancel()
+                if once.resume(.failure(UnsealError.timeout("connect"))) { self?.conn.cancel() }
             }
         }
     }
@@ -96,13 +89,16 @@ public final class TCPFrameTransport: FrameTransport, @unchecked Sendable {
     public func close() { conn.cancel() }
 }
 
+/// Resumes a continuation that several callbacks may want to resume.
 private final class Once<T>: @unchecked Sendable {
     private let lock = NSLock(); private var done = false
     private let c: CheckedContinuation<T, Error>
     init(_ c: CheckedContinuation<T, Error>) { self.c = c }
-    func resume(_ r: Result<T, Error>) {
+    /// Only the first result counts. Returns whether this was the first.
+    @discardableResult func resume(_ r: Result<T, Error>) -> Bool {
         lock.lock(); let first = !done; done = true; lock.unlock()
         if first { c.resume(with: r) }
+        return first
     }
 }
 
@@ -119,42 +115,3 @@ public func withTimeout<T: Sendable>(_ seconds: Double, _ what: String, _ op: @e
         }
     }
 }
-
-/// A pair of connected in-memory transports (tests).
-public final class MemoryFrameTransport: FrameTransport, @unchecked Sendable {
-    private let lock = NSLock()
-    private var queue: [Data] = []
-    private var waiters: [CheckedContinuation<Data, Error>] = []
-    private var closed = false
-    public weak var peer: MemoryFrameTransport?
-    public init() {}
-    public static func pair() -> (MemoryFrameTransport, MemoryFrameTransport) {
-        let a = MemoryFrameTransport(), b = MemoryFrameTransport()
-        a.peer = b; b.peer = a
-        return (a, b)
-    }
-    fileprivate func deliver(_ d: Data) {
-        lock.lock()
-        if let w = waiters.first { waiters.removeFirst(); lock.unlock(); w.resume(returning: d) }
-        else { queue.append(d); lock.unlock() }
-    }
-    public func send(_ frame: Data) async throws {
-        if closed { throw UnsealError.connectionClosed }
-        peer?.deliver(frame)
-    }
-    public func receive() async throws -> Data {
-        try await withCheckedThrowingContinuation { c in
-            lock.lock()
-            if !queue.isEmpty { let d = queue.removeFirst(); lock.unlock(); c.resume(returning: d) }
-            else if closed { lock.unlock(); c.resume(throwing: UnsealError.connectionClosed) }
-            else { waiters.append(c); lock.unlock() }
-        }
-    }
-    public func close() {
-        lock.lock(); closed = true; let ws = waiters; waiters = []; lock.unlock()
-        ws.forEach { $0.resume(throwing: UnsealError.connectionClosed) }
-        if let p = peer, !p.closed { p.close() }
-    }
-}
-
-final class Locked2: @unchecked Sendable { var done = false }

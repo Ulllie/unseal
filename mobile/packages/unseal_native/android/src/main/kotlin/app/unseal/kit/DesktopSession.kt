@@ -74,7 +74,7 @@ class DesktopSession(private val record: PairingRecord, private val scope: Corou
     suspend fun approve(req: UnlockRequest, provider: UnlockKeyProvider, onConfirmed: () -> Unit) {
         val ch = channel ?: throw UnsealError.ConnectionClosed
         val zp = provider.sharedSecret(record.unlockKey, req.ePub, "${req.account}\n${req.browser} на ${req.desktop}")
-        val share = try { ProtoBackend.share(zp, req, record) } finally { zp.wipe() }
+        val share = try { ProtoBackend.phoneShare(zp, req, record) } finally { zp.wipe() }
         try {
             currentCoroutineContext().ensureActive() // the request may have gone while the hardware was working
             onConfirmed()

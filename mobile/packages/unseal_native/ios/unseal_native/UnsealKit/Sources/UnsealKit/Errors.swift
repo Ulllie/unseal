@@ -26,7 +26,6 @@ public enum UnsealError: Error, Equatable, LocalizedError {
     case biometryUnavailable
     case secureEnclaveUnavailable
     case keychain(Int32)
-    case notFound
     case backend(String)
 
     /// Whether to suggest pairing again.
@@ -63,7 +62,6 @@ public enum UnsealError: Error, Equatable, LocalizedError {
         case .biometryUnavailable: return "Биометрия сейчас недоступна. Проверьте, что она разрешена для Unseal в Настройках."
         case .secureEnclaveUnavailable: return "Secure Enclave недоступен: приложение не может работать на этом устройстве."
         case .keychain(let s): return "Ошибка Keychain (\(s))."
-        case .notFound: return "Запись не найдена."
         case .backend(let s): return "Ошибка протокольного ядра: \(s)"
         }
     }

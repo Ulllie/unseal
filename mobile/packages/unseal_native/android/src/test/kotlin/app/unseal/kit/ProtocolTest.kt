@@ -74,7 +74,7 @@ class ProtocolTest {
         assertContentEquals(b("z_p"), zp)
         val rec = PairingRecord(b("desktop_id"), "", ByteArray(0), b("phone_id"), ByteArray(0), ByteArray(0), "", b("p_unlock_pub"), ByteArray(0), ByteArray(0), 0, KeyLevel.TEE)
         val req = UnlockRequest(bytes(1, 16), "", "", "", 1, b("slot_id"), b("e_pub"))
-        assertContentEquals(b("share"), ProtoBackend.share(zp, req, rec))
+        assertContentEquals(b("share"), ProtoBackend.phoneShare(zp, req, rec))
     }
 
     @Test fun pointsOffTheCurveAreRefused() {

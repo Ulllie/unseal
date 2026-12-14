@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../motion/motion_value.dart';
-import 'hero_view.dart' show screenSpring;
+import '../motion/screen_motion.dart';
 
 /// Replaces its content with a short slide and a fade. The old content stays as it was last built while it leaves.
 /// Only a change of [phase] is animated; otherwise the new content appears at once.

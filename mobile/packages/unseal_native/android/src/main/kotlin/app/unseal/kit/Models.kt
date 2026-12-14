@@ -113,7 +113,7 @@ sealed interface PhoneMessage {
 /** Messages from the desktop to the phone. */
 sealed interface DesktopMessage {
     class HelloAck(val app: String, val name: String) : DesktopMessage
-    class Accepted(val accept: PairAccept) : DesktopMessage
+    class PairAccepted(val accept: PairAccept) : DesktopMessage
     class PairReject(val reason: String) : DesktopMessage
     class Pending(val requests: List<UnlockRequest>) : DesktopMessage
     class Result(val rid: ByteArray, val status: String) : DesktopMessage

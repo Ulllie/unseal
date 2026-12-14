@@ -1,8 +1,8 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:unseal_native/unseal_native.dart';
 
-import '../home/buttons.dart';
 import '../theme.dart';
+import '../widgets/buttons.dart';
 
 /// Symbols of the sheets.
 const sheetSymbols = <SymbolKey>[

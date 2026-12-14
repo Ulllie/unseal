@@ -4,7 +4,7 @@ import 'package:unseal_native/unseal_native.dart';
 import '../strings.dart';
 import '../theme.dart';
 import 'add_mac_sheet.dart';
-import 'parts.dart';
+import 'sheet_widgets.dart';
 
 Future<void> showMacs(BuildContext context, UnsealClient client) => showSheet(context, (_, scroll) => _MacsSheet(client, scroll));
 

@@ -3,7 +3,7 @@ import 'package:unseal_native/unseal_native.dart';
 
 import '../strings.dart';
 import '../theme.dart';
-import 'parts.dart';
+import 'sheet_widgets.dart';
 
 Future<void> showSettings(BuildContext context, UnsealClient client) => showSheet(context, (_, scroll) => _SettingsSheet(client, scroll));
 

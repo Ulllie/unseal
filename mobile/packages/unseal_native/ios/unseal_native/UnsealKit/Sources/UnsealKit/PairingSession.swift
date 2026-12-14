@@ -1,12 +1,5 @@
 import Foundation
 
-public typealias TransportFactory = @Sendable (_ endpointHint: ConnectTarget) async throws -> FrameTransport
-
-public enum ConnectTarget: Sendable {
-    case address(host: String, port: UInt16)
-    case bonjour(Data) // reserved (Discovery passes its NWEndpoint separately)
-}
-
 /// Two-step pairing: `start` → show the SAS → `confirm` (→ record) or `cancel`.
 public actor PairingSession {
     public enum State: Sendable, Equatable { case idle, connecting, awaitingUserCode(sas: String), waitingForMac, done, failed }

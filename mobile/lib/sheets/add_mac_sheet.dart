@@ -1,10 +1,10 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:unseal_native/unseal_native.dart';
 
-import '../home/buttons.dart';
 import '../strings.dart';
 import '../theme.dart';
-import 'parts.dart';
+import '../widgets/buttons.dart';
+import 'sheet_widgets.dart';
 
 /// Closing the sheet in any way ends a pairing that is not finished.
 Future<void> showAddMac(BuildContext context, UnsealClient client) async {

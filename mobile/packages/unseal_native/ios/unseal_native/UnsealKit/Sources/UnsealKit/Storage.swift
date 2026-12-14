@@ -78,15 +78,6 @@ public final class KeychainPairingStore: PairingStore, @unchecked Sendable {
     }
 }
 
-public final class MemoryPairingStore: PairingStore, @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [Data: PairingRecord] = [:]
-    public init() {}
-    public func all() throws -> [PairingRecord] { lock.lock(); defer { lock.unlock() }; return items.values.sorted { $0.pairedAt < $1.pairedAt } }
-    public func save(_ r: PairingRecord) throws { lock.lock(); items[r.desktopId] = r; lock.unlock() }
-    public func delete(desktopId: Data) throws { lock.lock(); items[desktopId] = nil; lock.unlock() }
-}
-
 #if DEBUG
 /// JSON files for the macOS CLI emulator (DEBUG). Not for the phone.
 public final class FilePairingStore: PairingStore, @unchecked Sendable {

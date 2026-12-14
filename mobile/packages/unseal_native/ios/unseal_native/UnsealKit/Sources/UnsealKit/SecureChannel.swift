@@ -11,8 +11,6 @@ public final class SecureChannel: @unchecked Sendable {
         self.transport = transport; self.backend = backend; self.noise = noise; self.handshakeHash = handshakeHash
     }
 
-    public enum HandshakeFailureKind { case pairing, session }
-
     /// IKpsk2 initiator handshake (2 frames). 3 s timeout.
     public static func handshake(transport: FrameTransport, backend: ProtoBackend, context: NoiseContext,
                                  psk: Data, localPriv: Data, remotePub: Data) async throws -> SecureChannel {
