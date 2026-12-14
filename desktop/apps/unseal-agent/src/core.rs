@@ -39,8 +39,7 @@ impl Agent {
         if accounts == 0 {
             return format!("{method} | unlock the Bitwarden extension to finish setup");
         }
-        let enroll = self.coordinator.enrollment_remaining().map(|_| " | waiting for an account".to_string()).unwrap_or_default();
-        format!("{method} | {accounts} account(s){enroll}")
+        format!("{method} | {accounts} account(s)")
     }
 
     /// "iPhone “Anna’s iPhone”"
@@ -96,14 +95,10 @@ impl Agent {
         self.browsers.send_replace(names);
     }
 
-    pub fn open_enrollment(&self) {
-        self.coordinator.open_enrollment();
-    }
-
     /// Dev: manual import (variant B). Key arrives from a protected field / stdin, never argv.
     #[cfg(feature = "insecure-dev")]
     pub fn import_key(&self, user_id: &str, key: Zeroizing<String>) -> bool {
-        self.coordinator.offer_key(user_id, key, "", true) == Enrollment::Enrolled
+        self.coordinator.import_key(user_id, key).is_ok()
     }
 
     #[cfg(feature = "insecure-dev")]
@@ -152,9 +147,8 @@ impl BiometricsProvider for Agent {
         match e.state {
             SyncState::Unlocked(key) => {
                 // Saved only with the user's consent; the open key itself is zeroized in offer_key.
-                match self.coordinator.offer_key(&e.user_id, key, &self.browser_of(e.ctx.host_id), false) {
-                    Enrollment::Enrolled => tracing::info!(user = %e.user_id, "account enrolled via shared-unlock sync"),
-                    Enrollment::Offered => tracing::info!(user = %e.user_id, "new account: asking the user"),
+                match self.coordinator.offer_key(&e.user_id, key, &self.browser_of(e.ctx.host_id)) {
+                    Enrollment::Offered => tracing::info!(user = %e.user_id, "new account or key: asking the user"),
                     Enrollment::Dropped => {}
                 }
             }
@@ -163,6 +157,7 @@ impl BiometricsProvider for Agent {
     }
 
     async fn on_host_connected(&self, id: i32, name: String) {
+        let name = unseal_core::clean_text(&name, 60).unwrap_or_else(|| "Browser".into());
         self.hosts.lock().unwrap().insert(id, name);
         self.publish_browsers();
     }

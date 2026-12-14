@@ -101,7 +101,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("manifests") {
         std::process::exit(manifests_cmd());
     }
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse().unwrap())).with_writer(std::io::stderr).init();
+    // RUST_LOG only in dev builds: the details of libraries are not made for a program that handles keys
+    let filter = if cfg!(feature = "insecure-dev") { tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse().unwrap()) } else { tracing_subscriber::EnvFilter::new("info") };
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     unsafe { libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 }) };
 
     let [file_store, keychain_fallback, loopback, fake_touch, dev_unlock, any_browser] =
@@ -124,7 +126,7 @@ fn main() {
 
     // --- secrets store: Keychain unless the explicit INSECURE dev flag is given
     #[allow(unused_mut)]
-    let (mut keys, mut store_desc): (Arc<dyn SecureKeyStore>, &'static str) = (Arc::new(KeychainStore), "macOS Keychain (file-based)");
+    let (mut keys, mut store_desc): (Arc<dyn SecureKeyStore>, &'static str) = (Arc::new(KeychainStore::default()), "macOS Keychain (file-based)");
     #[cfg(feature = "insecure-dev")]
     if file_store {
         tracing::warn!("INSECURE DEV: secrets in plain files, not in the Keychain");

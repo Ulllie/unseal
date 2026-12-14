@@ -19,7 +19,7 @@ fn se_create_restore_ecdh() {
 
 #[test]
 fn keychain_roundtrip() {
-    let ks = KeychainStore;
+    let ks = KeychainStore::default();
     ks.put("unseal-test-item", b"hello").unwrap();
     assert_eq!(ks.get("unseal-test-item").unwrap().unwrap().as_slice(), b"hello");
     ks.delete("unseal-test-item").unwrap();
@@ -44,5 +44,14 @@ fn dnssd_registers() {
     let s = String::from_utf8_lossy(&out.stdout);
     println!("{s}");
     assert!(s.contains("deadbeef"), "service not visible via dns-sd -B");
+    // the service points to a random host with an address, not to the name of this Mac
+    let run = |args: &[&str]| String::from_utf8_lossy(&std::process::Command::new("timeout").args(["3", "dns-sd"]).args(args).output().unwrap().stdout).to_string();
+    let found = run(&["-L", "deadbeef", "_unseal._tcp", "local."]);
+    let host = found.split("can be reached at ").nth(1).and_then(|r| r.split(':').next()).expect("resolved").to_string();
+    let label = host.trim_end_matches('.').trim_end_matches(".local");
+    assert!(label.len() == 16 && label.bytes().all(|b| b.is_ascii_hexdigit()), "{host}");
+    let addrs = run(&["-G", "v4v6", &host]);
+    println!("{addrs}");
+    assert!(addrs.lines().any(|l| l.contains("Add") && l.contains(&host)), "host has an address");
     drop(h);
 }

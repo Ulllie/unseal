@@ -99,10 +99,6 @@ mod dev {
                 agent.cancel_pairing();
                 wr.write_all(b"OK\n").await?
             }
-            "enroll" => {
-                agent.open_enrollment();
-                wr.write_all(b"OK enrollment window open (120 s)\n").await?
-            }
             "offer" => wr.write_all(format!("{}\n", agent.coordinator.pending_offer().map(|o| format!("{} {}", o.user_id, o.browser)).unwrap_or_else(|| "none".into())).as_bytes()).await?,
             "accept" => {
                 let r = agent.coordinator.accept_offer(arg.unwrap_or("")).await;

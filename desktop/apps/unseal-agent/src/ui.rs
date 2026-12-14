@@ -9,7 +9,7 @@ use objc2::{define_class, msg_send, rc::Retained, runtime::NSObject, sel, AllocA
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSFont, NSImage, NSImageView, NSPanel, NSTextField, NSView, NSWindowStyleMask};
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
-use unseal_core::{short_account, ApproverKind, NewOwner, PendingOffer, UnlockEvent};
+use unseal_core::{short_account, ApproverKind, NewOwner, OfferReason, PendingOffer, UnlockEvent};
 use unseal_phone::PairingEvent;
 
 use crate::{
@@ -94,8 +94,10 @@ impl Screen {
     fn guide(agent: &Agent, title: &str) -> Self {
         let browsers = agent.browsers().borrow().join(", ");
         let connection = if browsers.is_empty() { "Waiting for your browser\u{2026}".to_string() } else { format!("Connected to {browsers}. Waiting for the unlock\u{2026}") };
+        let ready: Vec<String> = agent.storage.vault_list().iter().map(|u| short_account(u)).collect();
+        let ready = if ready.is_empty() { String::new() } else { format!("\n\nAlready connected: {}.", ready.join(", ")) };
         let body = format!(
-            "Unlock the Bitwarden extension with your master password. If it is already unlocked, just wait a few seconds.\n\n{connection}\n\nNothing happens? In the extension, open Settings \u{2192} Account security and turn on \u{201c}Synchronize unlock with desktop\u{201d}. Keep it on."
+            "Unlock the Bitwarden extension with your master password. If it is already unlocked, just wait a few seconds. Unseal then asks before it connects the account.{ready}\n\n{connection}\n\nNothing happens? In the extension, open Settings \u{2192} Account security and turn on \u{201c}Synchronize unlock with desktop\u{201d}. Keep it on."
         );
         Self { guide: true, primary: None, secondary: Some(("Later", Action::Close)), ..Self::new(title, body) }
     }
@@ -104,11 +106,24 @@ impl Screen {
         let touch = agent.storage.method() == Some(ApproverKind::LocalBiometric);
         let needs = if touch { "your fingerprint".to_string() } else { format!("{} and Face ID", agent.phone_name()) };
         let account = capitalized(&short_account(&o.user_id));
-        let (title, body, yes) = match &o.replaces {
-            None => ("Connect this Bitwarden account?", format!("{account} in {}.\n\nIts key will be stored encrypted on this Mac. Opening it will take {needs}.", o.browser), "Connect"),
-            Some(old) => (
+        let other = |was: &str, advice: &str| {
+            format!("{account} in {}.\n\n{was} From now on it would take {needs}.\n\n{advice}", o.browser)
+        };
+        let (title, body, yes) = match &o.reason {
+            OfferReason::New => ("Connect this Bitwarden account?", format!("{account} in {}.\n\nIts key will be stored encrypted on this Mac. Opening it will take {needs}.", o.browser), "Connect"),
+            OfferReason::KeyChanged => (
+                "Update the key of this account?",
+                format!("{account} in {}.\n\nIts encryption key is not the one saved here, so Unseal can no longer unlock it. This is normal after you have changed the encryption key in Bitwarden.\n\nIf you did not, choose \u{201c}Not now\u{201d}.", o.browser),
+                "Update",
+            ),
+            OfferReason::FingerprintsChanged => (
+                "The fingerprints on this Mac have changed",
+                other("It was connected with other fingerprints than the ones this Mac knows now.", "If you did not add or remove a fingerprint, choose \u{201c}Not now\u{201d} and check Touch ID in System Settings: anyone who knows the password of this Mac can add one."),
+                "Allow",
+            ),
+            OfferReason::OtherOwner(old) => (
                 "Change who can unlock this account?",
-                format!("{account} in {}.\n\nUntil now it was unlocked with {old}. From now on it would take {needs}.\n\nIf you did not change your fingerprints or your iPhone, choose \u{201c}Not now\u{201d}.", o.browser),
+                other(&format!("Until now it was unlocked with {old}."), "If you did not change how you unlock or your iPhone, choose \u{201c}Not now\u{201d}."),
                 "Change",
             ),
         };
@@ -118,6 +133,10 @@ impl Screen {
             focus: false,
             ..Self::new(title, body)
         }
+    }
+
+    fn fingerprints_changed() -> Self {
+        Self { focus: false, ..Self::new("The fingerprints on this Mac have changed", "Touch ID can no longer open the saved key. Unlock Bitwarden with your master password; Unseal then asks whether the present fingerprints may unlock it.\n\nIf you did not add or remove a fingerprint, check Touch ID in System Settings: anyone who knows the password of this Mac can add one.") }
     }
 
     fn connected(method: Option<ApproverKind>) -> Self {
@@ -212,10 +231,6 @@ fn clicked(primary: bool) {
                 }
             }
             Action::Close => {
-                if s.guide {
-                    // "Later" also takes back the consent given by the menu item
-                    ui.agent.coordinator.close_enrollment();
-                }
                 hide_panel(ui);
             }
         }
@@ -607,8 +622,7 @@ pub fn run(agent: Arc<Agent>, rt: tokio::runtime::Handle) {
                     ui.status.set_text(line);
                     match e {
                         UnlockEvent::KeyOffered { .. } => show_offer(ui),
-                        // saved through the menu item: the guide is on screen
-                        UnlockEvent::Enrolled { .. } if ui.screen.as_ref().is_some_and(|s| s.guide) => show(ui, Screen::connected(ui.agent.storage.method())),
+                        UnlockEvent::FingerprintsChanged { .. } if !ui.pairing => show(ui, Screen::fingerprints_changed()),
                         _ => {}
                     }
                 });
@@ -647,9 +661,8 @@ pub fn run(agent: Arc<Agent>, rt: tokio::runtime::Handle) {
                 } else if ui.agent.coordinator.pending_offer().is_some() {
                     show_offer(ui);
                 } else {
-                    // Asking for it is consent: the next unlocked account is saved without a question.
-                    // Also the way to refresh a key after it was rotated.
-                    ui.agent.open_enrollment();
+                    // ask again about accounts that got a "Not now"
+                    ui.agent.coordinator.reset_offers();
                     ui.status.set_text(refresh(&ui.agent));
                     show(ui, Screen::guide(&ui.agent, "Connect a Bitwarden account"));
                 }

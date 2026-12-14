@@ -1,15 +1,25 @@
-use std::{net::IpAddr, time::Duration};
+use std::{
+    collections::VecDeque,
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{tcp::OwnedWriteHalf, TcpStream},
     sync::mpsc,
 };
-use unseal_proto::FrameDecoder;
+use tokio_util::sync::CancellationToken;
+use unseal_proto::{FrameDecoder, NoiseSession};
 
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Open sessions of the paired phone.
 pub const MAX_CONNECTIONS: usize = 5;
+/// Connections that have not proved yet that they are the phone.
+const MAX_STRANGERS: usize = 32;
+const MAX_STRANGERS_PER_PEER: usize = 4;
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Wait after a failed `accept` (usually: out of file descriptors) instead of spinning or giving up.
 pub const ACCEPT_RETRY: Duration = Duration::from_millis(200);
@@ -26,6 +36,71 @@ pub fn peer_allowed(ip: IpAddr, allow_loopback: bool) -> bool {
             let s = a.segments();
             (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xfe00) == 0xfc00 || (allow_loopback && a.is_loopback())
         }
+    }
+}
+
+/// Connections before the end of their handshake. Anyone on the network can open them, so a new one is
+/// never turned away: it takes the place of the oldest, first of all of one from the same address.
+/// The phone finishes its handshake within milliseconds and is not affected.
+#[derive(Default)]
+pub struct Strangers(Mutex<VecDeque<(IpAddr, CancellationToken)>>);
+
+pub struct Stranger {
+    list: Arc<Strangers>,
+    token: CancellationToken,
+}
+impl Drop for Stranger {
+    fn drop(&mut self) {
+        self.token.cancel(); // marks the own entry
+        self.list.0.lock().unwrap().retain(|(_, t)| !t.is_cancelled());
+    }
+}
+
+impl Strangers {
+    pub fn admit(self: &Arc<Self>, ip: IpAddr) -> Stranger {
+        let token = CancellationToken::new();
+        let mut l = self.0.lock().unwrap();
+        let same = l.iter().filter(|(i, _)| *i == ip).count();
+        let evicted = if same >= MAX_STRANGERS_PER_PEER {
+            l.iter().position(|(i, _)| *i == ip)
+        } else {
+            (l.len() >= MAX_STRANGERS).then_some(0)
+        };
+        if let Some((_, t)) = evicted.and_then(|i| l.remove(i)) {
+            t.cancel();
+        }
+        l.push_back((ip, token.clone()));
+        Stranger { list: self.clone(), token }
+    }
+}
+
+/// A connection whose other end knows the secret of the handshake.
+pub struct Channel {
+    pub noise: NoiseSession,
+    pub rx: Reader,
+    pub wr: OwnedWriteHalf,
+}
+
+/// Responder side of the handshake. `known` checks the static key of the peer before it gets an answer;
+/// its error code is sent back.
+pub async fn handshake(stream: TcpStream, stranger: Stranger, noise: NoiseSession, known: impl Fn(Option<Vec<u8>>) -> Result<(), &'static str>) -> Result<Channel, String> {
+    let work = async {
+        let (rd, mut wr) = split(stream);
+        let mut rx = spawn_reader(rd);
+        let m1 = rx.recv().await.ok_or("closed")?;
+        noise.read_handshake(m1).map_err(|e| e.to_string())?;
+        if let Err(code) = known(noise.remote_static_public()) {
+            if let Ok(f) = unseal_proto::encode_prehandshake_error(code.into()) {
+                let _ = wr.write_all(&f).await;
+            }
+            return Err(code.to_string());
+        }
+        write_frame(&mut wr, noise.write_handshake().map_err(|e| e.to_string())?).await.map_err(|e| e.to_string())?;
+        Ok(Channel { noise, rx, wr })
+    };
+    tokio::select! {
+        r = tokio::time::timeout(HANDSHAKE_TIMEOUT, work) => r.map_err(|_| "handshake timeout")?,
+        _ = stranger.token.cancelled() => Err("too many connections".into()),
     }
 }
 
@@ -107,4 +182,25 @@ pub async fn write_frame(wr: &mut OwnedWriteHalf, payload: Vec<u8>) -> std::io::
 pub fn split(s: TcpStream) -> (tokio::net::tcp::OwnedReadHalf, OwnedWriteHalf) {
     let _ = s.set_nodelay(true);
     s.into_split()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newcomers_replace_the_oldest() {
+        let s = Arc::new(Strangers::default());
+        let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
+        let first = s.admit(ip(1));
+        let noisy: Vec<_> = (0..20).map(|_| s.admit(ip(2))).collect();
+        assert_eq!(noisy.iter().filter(|n| !n.token.is_cancelled()).count(), MAX_STRANGERS_PER_PEER);
+        assert!(!first.token.is_cancelled(), "one address cannot push out another");
+        assert!(!noisy[19].token.is_cancelled());
+        let crowd: Vec<_> = (10..10 + MAX_STRANGERS as u8).map(|n| s.admit(ip(n))).collect();
+        assert!(first.token.is_cancelled());
+        assert_eq!(s.0.lock().unwrap().len(), MAX_STRANGERS);
+        drop((first, noisy, crowd));
+        assert!(s.0.lock().unwrap().is_empty());
+    }
 }

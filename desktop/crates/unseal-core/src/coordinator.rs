@@ -19,7 +19,6 @@ use crate::{
 /// TTL of an unlock request: the extension aborts at 60 s.
 pub const REQUEST_TTL: Duration = Duration::from_secs(50);
 pub const MAX_REQUESTS_PER_MINUTE: usize = 6;
-pub const ENROLLMENT_WINDOW: Duration = Duration::from_secs(120);
 /// After a request that was not approved, other programs have to wait before they may ask.
 pub const PAUSE_AFTER_REFUSAL: Duration = Duration::from_secs(3);
 /// `conn` of requests made by Unseal itself (change of the way to unlock).
@@ -39,7 +38,8 @@ pub enum UnlockEvent {
     Enrolled { user_id: String },
     /// An account without a slot was unlocked in the browser: ask the user before saving anything.
     KeyOffered { user_id: String, browser: String },
-    EnrollmentClosed,
+    /// The saved key was made for fingerprints that are no longer the ones on this computer.
+    FingerprintsChanged { user_id: String },
 }
 
 /// An account waiting for the user's consent. Holds only the already wrapped (encrypted) blob, in
@@ -47,10 +47,22 @@ pub enum UnlockEvent {
 struct Offer {
     user_id: String,
     browser: String,
-    /// The account is already connected and its key would move from this way to unlock to another one.
-    replaces: Option<String>,
+    reason: OfferReason,
     key_holder: KeyHolder,
     blob: VaultBlob,
+}
+
+/// Why the user is asked about an account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferReason {
+    /// Not connected yet.
+    New,
+    /// Connected, and the same way to unlock stays; but the account has another encryption key now.
+    KeyChanged,
+    /// Connected for Touch ID, but with other fingerprints than the present ones.
+    FingerprintsChanged,
+    /// Connected for another way to unlock (its name).
+    OtherOwner(String),
 }
 
 /// What the user is asked about a waiting account.
@@ -58,8 +70,7 @@ struct Offer {
 pub struct PendingOffer {
     pub user_id: String,
     pub browser: String,
-    /// Name of the way to unlock that the new one would replace for this account.
-    pub replaces: Option<String>,
+    pub reason: OfferReason,
 }
 
 /// The way to unlock the user wants to change to.
@@ -108,16 +119,14 @@ struct State {
     /// Until then only this connection may ask.
     pause: Option<(i32, Instant)>,
     recent: VecDeque<Instant>,
-    enroll_until: Option<Instant>,
     last_unlock: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Enrollment {
-    Enrolled,
     /// Waiting for the user's consent (`accept_offer` / `decline_offer`); nothing is on disk yet.
     Offered,
-    /// Already connected / declined / no unlock method ready: the key was dropped (zeroized) immediately.
+    /// Already connected with this very key / declined / no unlock method ready: the key was dropped (zeroized) immediately.
     Dropped,
 }
 
@@ -201,60 +210,22 @@ impl UnlockCoordinator {
 
     // ---- enrollment (passive shared-unlock sync) ----
 
-    pub fn open_enrollment(&self) {
-        let mut st = self.state.lock().unwrap();
-        st.enroll_until = Some(Instant::now() + ENROLLMENT_WINDOW);
-        st.declined.clear();
-    }
-    pub fn close_enrollment(&self) {
-        self.state.lock().unwrap().enroll_until = None;
-        let _ = self.events.send(UnlockEvent::EnrollmentClosed);
-    }
-    pub fn enrollment_remaining(&self) -> Option<Duration> {
-        let mut st = self.state.lock().unwrap();
-        match st.enroll_until {
-            Some(t) if t > Instant::now() => Some(t - Instant::now()),
-            Some(_) => {
-                st.enroll_until = None;
-                None
-            }
-            None => None,
-        }
-    }
-
-    /// An open `user_key` arrived (passive Sync, or manual import). Inside the enrollment window the
-    /// user has already agreed, so it is saved. Otherwise an account that is not connected yet is
-    /// offered to the user, and everything else is dropped (and zeroized) right here. A key that another
-    /// way to unlock holds never moves without a question, not even inside the window.
-    pub fn offer_key(&self, user_id: &str, key: Zeroizing<String>, browser: &str, manual: bool) -> Enrollment {
-        let consented = manual || self.enrollment_remaining().is_some();
-        let result = if consented { self.save_key(user_id, &key, browser, manual) } else { self.propose(user_id, &key, browser) };
-        result.unwrap_or_else(|e| {
+    /// An open `user_key` arrived (passive Sync). Nothing is saved without a question: an account that is not
+    /// connected, or whose key or owner differs from the saved one, is offered to the user; everything
+    /// else is dropped (and zeroized) right here.
+    pub fn offer_key(&self, user_id: &str, key: Zeroizing<String>, browser: &str) -> Enrollment {
+        self.propose(user_id, &key, browser).unwrap_or_else(|e| {
             tracing::warn!(error = %e, "enrollment failed");
             Enrollment::Dropped
         })
     }
 
-    fn save_key(&self, user_id: &str, key: &str, browser: &str, manual: bool) -> Result<Enrollment, String> {
+    /// Save a key without a question. Dev builds only (`ctl import`).
+    pub fn import_key(&self, user_id: &str, key: Zeroizing<String>) -> Result<(), String> {
         let holder = self.key_holder()?.ok_or("no unlock method is ready")?;
-        let existing = self.storage.vault_load(user_id).map_err(|e| e.to_string())?;
-        if !manual && existing.is_some_and(|b| !b.slots.is_empty() && !b.slots.iter().any(|s| holder.holds(s))) {
-            return self.propose(user_id, key, browser);
-        }
-        let blob = self.wrap_for(&holder, user_id, key)?;
-        self.storage.vault_save(&blob).map_err(|e| e.to_string())?;
-        {
-            let mut st = self.state.lock().unwrap();
-            if !manual {
-                st.enroll_until = None;
-            }
-            st.declined.remove(user_id);
-            if st.offer.as_ref().is_some_and(|o| o.user_id == user_id) {
-                st.offer = None;
-            }
-        }
+        self.storage.vault_save(&self.wrap_for(&holder, user_id, &key)?).map_err(|e| e.to_string())?;
         let _ = self.events.send(UnlockEvent::Enrolled { user_id: user_id.to_string() });
-        Ok(Enrollment::Enrolled)
+        Ok(())
     }
 
     /// The extension repeats Sync every few seconds, so the common "nothing to do" paths come first.
@@ -264,19 +235,25 @@ impl UnlockCoordinator {
             return Ok(Enrollment::Dropped);
         }
         let Some(key_holder) = self.key_holder()? else { return Ok(Enrollment::Dropped) };
-        let existing = self.storage.vault_load(user_id).map_err(|e| e.to_string())?;
-        if existing.as_ref().is_some_and(|b| b.slots.iter().any(|s| key_holder.holds(s))) {
-            return Ok(Enrollment::Dropped);
-        }
-        // Connected, but for someone else: the fingerprints have changed, or the record of the chosen way has.
-        let replaces = existing.and_then(|b| b.slots.first().map(slot_owner));
+        let reason = match self.storage.vault_load(user_id).map_err(|e| e.to_string())?.filter(|b| !b.slots.is_empty()) {
+            None => OfferReason::New,
+            Some(b) if b.slots.iter().any(|s| key_holder.holds(s)) => match &b.key_tag {
+                Some(tag) if *tag != unseal_crypto::key_tag(&b.header, key.as_bytes()) => OfferReason::KeyChanged,
+                // files of older versions have no tag until the next unlock
+                _ => return Ok(Enrollment::Dropped),
+            },
+            Some(b) => match (&key_holder, &b.slots[0].recipient) {
+                (KeyHolder::TouchId { .. }, Recipient::LocalBio { .. }) => OfferReason::FingerprintsChanged,
+                _ => OfferReason::OtherOwner(slot_owner(&b.slots[0])),
+            },
+        };
         let blob = self.wrap_for(&key_holder, user_id, key)?;
         {
             let mut st = self.state.lock().unwrap();
             if skip(&st) {
                 return Ok(Enrollment::Dropped);
             }
-            st.offer = Some(Offer { user_id: user_id.to_string(), browser: browser.to_string(), replaces, key_holder, blob });
+            st.offer = Some(Offer { user_id: user_id.to_string(), browser: browser.to_string(), reason, key_holder, blob });
         }
         let _ = self.events.send(UnlockEvent::KeyOffered { user_id: user_id.to_string(), browser: browser.to_string() });
         Ok(Enrollment::Offered)
@@ -284,7 +261,7 @@ impl UnlockCoordinator {
 
     /// The account waiting for consent.
     pub fn pending_offer(&self) -> Option<PendingOffer> {
-        self.state.lock().unwrap().offer.as_ref().map(|o| PendingOffer { user_id: o.user_id.clone(), browser: o.browser.clone(), replaces: o.replaces.clone() })
+        self.state.lock().unwrap().offer.as_ref().map(|o| PendingOffer { user_id: o.user_id.clone(), browser: o.browser.clone(), reason: o.reason.clone() })
     }
 
     /// The user agreed: save the offered account. `user_id` is the account the user was shown.
@@ -297,8 +274,10 @@ impl UnlockCoordinator {
                 _ => return Err("this account is no longer waiting".into()),
             }
         };
-        if let Some(old) = &offer.replaces {
-            self.confirm_owner(format!("let {} unlock Bitwarden instead of {old}", self.holder_name(&offer.key_holder))).await?;
+        match &offer.reason {
+            OfferReason::New | OfferReason::KeyChanged => {}
+            OfferReason::FingerprintsChanged => self.confirm_owner("let the present fingerprints unlock Bitwarden".into()).await?,
+            OfferReason::OtherOwner(old) => self.confirm_owner(format!("let {} unlock Bitwarden instead of {old}", self.holder_name(&offer.key_holder))).await?,
         }
         if self.key_holder()?.is_none_or(|h| h != offer.key_holder) {
             return Err("the way to unlock has changed".into());
@@ -316,10 +295,9 @@ impl UnlockCoordinator {
         }
     }
 
-    /// Forget the waiting account, an open enrollment window and earlier "Not now" answers (phone changed, or the user asked).
+    /// Forget the waiting account and earlier "Not now" answers (phone changed, or the user asked).
     pub fn reset_offers(&self) {
         let mut st = self.state.lock().unwrap();
-        st.enroll_until = None;
         st.offer = None;
         st.declined.clear();
     }
@@ -342,6 +320,7 @@ impl UnlockCoordinator {
         let mut blob = self.storage.vault_load(user_id).ok().flatten().unwrap_or(VaultBlob {
             header: Header { bw_user_id: user_id.to_string(), desktop_id: ident.desktop_id.clone(), created_at: now_unix() },
             slots: vec![],
+            key_tag: None,
         });
         let slot = match holder {
             KeyHolder::Phone { phone_id, p_unlock_pub, .. } => {
@@ -354,6 +333,7 @@ impl UnlockCoordinator {
         blob.remove_kind(unseal_crypto::KIND_PHONE);
         blob.remove_kind(unseal_crypto::KIND_LOCAL_BIO);
         blob.slots.push(slot);
+        blob.key_tag = Some(unseal_crypto::key_tag(&blob.header, key.as_bytes()));
         Ok(blob)
     }
 
@@ -408,6 +388,9 @@ impl UnlockCoordinator {
             _ => self.holder_name(&holder),
         };
         let moving = self.held_by_others(&holder)?;
+        if moving.iter().any(|b| self.fingerprints_changed(b)) {
+            return Err("the fingerprints on this Mac have changed, so Touch ID cannot approve this. Unlock Bitwarden with your master password and answer the question of Unseal, or choose \u{201c}Turn off...\u{201d} in the Unseal menu and set Unseal up again".into());
+        }
         if moving.is_empty() {
             self.confirm_owner(format!("let {name} unlock Bitwarden")).await?;
         }
@@ -447,7 +430,15 @@ impl UnlockCoordinator {
     /// string) or `None`. Always returns by `ttl` (50 s).
     pub async fn unlock(&self, conn: i32, user_id: &str, browser: &str, account: &str) -> Option<Zeroizing<String>> {
         let blob = self.storage.vault_load(user_id).ok().flatten()?;
+        if self.fingerprints_changed(&blob) {
+            let _ = self.events.send(UnlockEvent::FingerprintsChanged { user_id: user_id.to_string() });
+            return None;
+        }
         self.request(conn, &blob, browser, account, None).await
+    }
+
+    fn fingerprints_changed(&self, blob: &VaultBlob) -> bool {
+        blob.slots.iter().any(|s| matches!(&s.recipient, Recipient::LocalBio { m_bio_pub } if self.storage.bio_key_lost(m_bio_pub)))
     }
 
     /// Take the question of this connection off the screen (its browser has gone).
@@ -593,6 +584,7 @@ impl UnlockCoordinator {
         let mut b = blob.clone();
         b.slots.retain(|s| s.slot_id != old.slot_id);
         b.slots.push(new);
+        b.key_tag = Some(unseal_crypto::key_tag(&b.header, key.as_bytes()));
         self.storage.vault_save(&b).map_err(|e| e.to_string())
     }
 }
@@ -604,12 +596,12 @@ fn phone_label(name: &str) -> String {
 
 /// The protocol carries no email, only the account id.
 pub fn short_account(user_id: &str) -> String {
-    format!("account {}", user_id.chars().take(8).collect::<String>())
+    format!("account {}", user_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(8).collect::<String>())
 }
 
 fn slot_owner(s: &Slot) -> String {
     match &s.recipient {
-        Recipient::LocalBio { .. } => "the previous Touch ID fingerprints".into(),
+        Recipient::LocalBio { .. } => "Touch ID".into(),
         Recipient::Phone { .. } => "another iPhone".into(),
         Recipient::Other(_) => "another way to unlock".into(),
     }

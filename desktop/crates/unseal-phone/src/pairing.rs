@@ -6,6 +6,7 @@ use std::{
 use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot},
+    task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
 use unseal_core::{hex, now_unix, NewOwner, PhonePairing, UnlockCoordinator};
@@ -13,7 +14,7 @@ use unseal_proto::{Message, NoiseMode, NoiseSession, QrPayload};
 use zeroize::Zeroizing;
 
 use crate::{
-    net::{self, Reader, ACCEPT_RETRY, HANDSHAKE_TIMEOUT},
+    net::{self, Channel, Reader, ACCEPT_RETRY, HANDSHAKE_TIMEOUT},
     service::{rand_hex8, PhoneService},
 };
 
@@ -85,14 +86,8 @@ pub struct PairingSession {
     pub control: PairingControl,
 }
 
-/// A name from the phone goes into security questions: one short line without invisible characters.
 fn clean_name(raw: &str) -> String {
-    let hidden = |c: char| c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{201c}' | '\u{201d}');
-    let s: String = raw.chars().filter(|c| !hidden(*c)).take(40).collect();
-    match s.trim() {
-        "" => "iPhone".into(),
-        s => s.into(),
-    }
+    unseal_core::clean_text(raw, 40).unwrap_or_else(|| "iPhone".into())
 }
 
 impl PhoneService {
@@ -118,12 +113,34 @@ impl PhoneService {
         let waiting = control.waiting.clone();
         let svc = self.clone();
         let psk = Zeroizing::new(psk_qr);
+        let d_static = ident.d_static_priv.clone();
         tokio::spawn(async move {
             let _adv = adv; // unregister mDNS when the pairing window ends
             let deadline = tokio::time::Instant::now() + Duration::from_secs(QR_TTL_SECS);
+            // handshakes run side by side: a silent connection does not keep the phone waiting
+            let mut handshakes: JoinSet<Result<Channel, String>> = JoinSet::new();
             loop {
                 let accepted = tokio::select! {
                     a = l.accept() => a,
+                    Some(done) = handshakes.join_next() => {
+                        let Ok(Ok(channel)) = done else { continue };
+                        let mut shown = false;
+                        let result = svc.pair_conn(channel, &ev_tx, &waiting, &cancel, deadline, &mut shown, &*gate).await;
+                        waiting.lock().unwrap().take();
+                        match result {
+                            Ok(()) => return, // QR is one-shot
+                            // The user has seen a code of this QR: it may be confirmed already, so nobody else may use it.
+                            Err(e) if shown => {
+                                tracing::warn!(error = %e, "pairing failed after the code was shown");
+                                let _ = ev_tx.send(PairingEvent::Failed(format!("The connection to the phone was lost ({e}). Start again with a new code."))).await;
+                                return;
+                            }
+                            Err(e) => {
+                                tracing::warn!(error = %e, "pair connection failed");
+                                continue;
+                            }
+                        }
+                    }
                     _ = tokio::time::sleep_until(deadline) => { let _ = ev_tx.send(PairingEvent::Expired).await; return; }
                     _ = cancel.cancelled() => { let _ = ev_tx.send(PairingEvent::Failed("cancelled".into())).await; return; }
                 };
@@ -134,21 +151,10 @@ impl PhoneService {
                 if !net::peer_allowed(peer.ip(), svc.allow_loopback) {
                     continue;
                 }
-                let mut shown = false;
-                let result = svc.pair_conn(s, &psk, &ev_tx, &waiting, &cancel, deadline, &mut shown, &*gate).await;
-                waiting.lock().unwrap().take();
-                match result {
-                    Ok(()) => return, // QR is one-shot
-                    // The user has seen a code of this QR: it may be confirmed already, so nobody else may use it.
-                    Err(e) if shown => {
-                        tracing::warn!(error = %e, "pairing failed after the code was shown");
-                        let _ = ev_tx.send(PairingEvent::Failed(format!("The connection to the phone was lost ({e}). Start again with a new code."))).await;
-                        return;
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "pair connection failed");
-                        continue;
-                    }
+                let stranger = svc.strangers.admit(peer.ip());
+                match NoiseSession::new_responder(NoiseMode::Pair, d_static.to_vec(), psk.to_vec()) {
+                    Ok(noise) => drop(handshakes.spawn(net::handshake(s, stranger, noise, |_| Ok(())))),
+                    Err(e) => tracing::error!(error = %e, "cannot answer a pairing connection"),
                 }
             }
         });
@@ -159,8 +165,7 @@ impl PhoneService {
     #[allow(clippy::too_many_arguments)]
     async fn pair_conn(
         self: &Arc<Self>,
-        stream: tokio::net::TcpStream,
-        psk_qr: &[u8],
+        channel: Channel,
         ev: &mpsc::Sender<PairingEvent>,
         waiting: &Waiting,
         cancel: &CancellationToken,
@@ -169,13 +174,8 @@ impl PhoneService {
         gate: &dyn PairingGate,
     ) -> Result<(), String> {
         let ident = self.storage.identity("Mac").map_err(|e| e.to_string())?;
-        let (rd, mut wr) = net::split(stream);
-        let mut rx = net::spawn_reader(rd);
-        let noise = NoiseSession::new_responder(NoiseMode::Pair, ident.d_static_priv.to_vec(), psk_qr.to_vec()).map_err(|e| e.to_string())?;
-        let m1 = tokio::time::timeout(HANDSHAKE_TIMEOUT, rx.recv()).await.map_err(|_| "handshake timeout")?.ok_or("closed")?;
-        noise.read_handshake(m1).map_err(|_| "wrong psk or prologue".to_string())?;
+        let Channel { noise, mut rx, mut wr } = channel;
         let p_static = noise.remote_static_public().ok_or("no static key")?;
-        net::write_frame(&mut wr, noise.write_handshake().map_err(|e| e.to_string())?).await.map_err(|e| e.to_string())?;
         let sas = noise.sas().map_err(|e| e.to_string())?;
 
         async fn recv(rx: &mut Reader, noise: &NoiseSession, until: tokio::time::Instant) -> Result<Message, String> {
@@ -184,13 +184,14 @@ impl PhoneService {
         }
         let send = |m: Message| noise.seal_message(m).map_err(|e| e.to_string());
 
-        // hello -> hello_ack -> pair_req
-        match recv(&mut rx, &noise, deadline).await? {
+        // hello -> hello_ack -> pair_req, without the user and therefore at once
+        let soon = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
+        match recv(&mut rx, &noise, soon).await? {
             Message::Hello { proto: 1, .. } => {}
             _ => return Err("expected hello".into()),
         }
         net::write_frame(&mut wr, send(Message::HelloAck { proto: 1, app: self.app_version().into(), name: ident.name.clone() })?).await.map_err(|e| e.to_string())?;
-        let (phone_id, phone_name, p_unlock) = match recv(&mut rx, &noise, deadline).await? {
+        let (phone_id, phone_name, p_unlock) = match recv(&mut rx, &noise, soon).await? {
             Message::PairReq { phone_id, name, p_unlock } => (phone_id, clean_name(&name), p_unlock),
             _ => return Err("expected pair_req".into()),
         };

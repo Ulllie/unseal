@@ -32,6 +32,10 @@ $CTL confirm "$(grep '^SAS ' "$W/pair.out" | cut -d' ' -f2,3 | tr ' ' -)"
 wait $SIM; cat "$W/sim-pair.out" | grep -E "PAIRED"
 sleep 0.3; grep PAIRED "$W/pair.out"
 
+step "malformed packets do not stop the agent"
+$FE --garbage --no-unlock -- chrome-extension://x/ | grep -E "garbage|Status|RESULT|FAIL"
+kill -0 $AGENT
+
 step "new account is only offered, nothing saved without consent"
 $FE --sync-key "$KEY" --expect-status NotEnabled --no-unlock -- chrome-extension://x/ | grep -E "RESULT|FAIL|Sync"
 $FE --expect-status NotEnabled --no-unlock -- chrome-extension://x/ | grep -E "Status|RESULT"

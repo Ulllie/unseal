@@ -1,4 +1,5 @@
 use ciborium::value::Value;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::ProtoError;
 
@@ -77,7 +78,7 @@ fn msg_map(tag: &str, mut fields: Map) -> Value {
     Value::Map(m)
 }
 
-pub(crate) fn to_value(msg: &Message) -> Value {
+fn to_value(msg: &Message) -> Value {
     use Message::*;
     match msg {
         Hello { proto, app, platform } => msg_map(
@@ -134,41 +135,41 @@ pub(crate) fn to_value(msg: &Message) -> Value {
     }
 }
 
-pub(crate) fn from_value(v: Value) -> Result<Message, ProtoError> {
+fn from_value(v: &Value) -> Result<Message, ProtoError> {
     use Message::*;
     let m = match v {
         Value::Map(m) => m,
         _ => return Err(ProtoError::Cbor("message is not a map".into())),
     };
-    let tag = req_text(&m, "t")?;
+    let tag = req_text(m, "t")?;
     Ok(match tag.as_str() {
         "hello" => Hello {
-            proto: req_u64(&m, "proto")? as u32,
-            app: req_text(&m, "app")?,
-            platform: req_text(&m, "platform")?,
+            proto: req_u64(m, "proto")? as u32,
+            app: req_text(m, "app")?,
+            platform: req_text(m, "platform")?,
         },
         "hello_ack" => HelloAck {
-            proto: req_u64(&m, "proto")? as u32,
-            app: req_text(&m, "app")?,
-            name: req_text(&m, "name")?,
+            proto: req_u64(m, "proto")? as u32,
+            app: req_text(m, "app")?,
+            name: req_text(m, "name")?,
         },
         "pair_req" => PairReq {
-            phone_id: req_bytes(&m, "phone_id", Some(16))?,
-            name: req_text(&m, "name")?,
-            p_unlock: req_bytes(&m, "p_unlock", Some(65))?,
+            phone_id: req_bytes(m, "phone_id", Some(16))?,
+            name: req_text(m, "name")?,
+            p_unlock: req_bytes(m, "p_unlock", Some(65))?,
         },
         "pair_confirm" => PairConfirm,
         "pair_cancel" => PairCancel,
         "pair_accept" => PairAccept {
-            desktop_id: req_bytes(&m, "desktop_id", Some(16))?,
-            name: req_text(&m, "name")?,
-            psk_lt: req_bytes(&m, "psk_lt", Some(32))?,
-            k_disc: req_bytes(&m, "k_disc", Some(32))?,
+            desktop_id: req_bytes(m, "desktop_id", Some(16))?,
+            name: req_text(m, "name")?,
+            psk_lt: req_bytes(m, "psk_lt", Some(32))?,
+            k_disc: req_bytes(m, "k_disc", Some(32))?,
         },
-        "pair_reject" => PairReject { reason: req_text(&m, "reason")? },
+        "pair_reject" => PairReject { reason: req_text(m, "reason")? },
         "get_pending" => GetPending,
         "pending" => {
-            let arr = match get(&m, "reqs") {
+            let arr = match get(m, "reqs") {
                 Some(Value::Array(a)) => a,
                 _ => return Err(ProtoError::Cbor("missing reqs".into())),
             };
@@ -191,24 +192,48 @@ pub(crate) fn from_value(v: Value) -> Result<Message, ProtoError> {
             }
             Pending { reqs }
         }
-        "approve" => Approve { rid: req_bytes(&m, "rid", Some(16))?, share: req_bytes(&m, "share", Some(32))? },
-        "deny" => Deny { rid: req_bytes(&m, "rid", Some(16))? },
-        "result" => Result { rid: req_bytes(&m, "rid", Some(16))?, status: req_text(&m, "status")? },
+        "approve" => Approve { rid: req_bytes(m, "rid", Some(16))?, share: req_bytes(m, "share", Some(32))? },
+        "deny" => Deny { rid: req_bytes(m, "rid", Some(16))? },
+        "result" => Result { rid: req_bytes(m, "rid", Some(16))?, status: req_text(m, "status")? },
         "unpair" => Unpair,
-        "error" => Error { code: req_text(&m, "code")? },
+        "error" => Error { code: req_text(m, "code")? },
         other => return Err(ProtoError::UnknownMessage(other.into())),
     })
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn encode_message(msg: Message) -> Result<Vec<u8>, ProtoError> {
-    let mut out = Vec::new();
-    ciborium::into_writer(&to_value(&msg), &mut out).map_err(|e| ProtoError::Cbor(e.to_string()))?;
-    Ok(out)
+pub fn encode_message(mut msg: Message) -> Result<Vec<u8>, ProtoError> {
+    // large enough for messages with secrets, so the buffer does not move and leave a copy behind
+    let mut out = Vec::with_capacity(1024);
+    let mut v = to_value(&msg);
+    let r = ciborium::into_writer(&v, &mut out).map_err(|e| ProtoError::Cbor(e.to_string()));
+    wipe(&mut v);
+    match &mut msg {
+        Message::PairAccept { psk_lt, k_disc, .. } => {
+            psk_lt.zeroize();
+            k_disc.zeroize();
+        }
+        Message::Approve { share, .. } => share.zeroize(),
+        _ => {}
+    }
+    r.map(|_| out)
+}
+
+/// Overwrites the byte strings of a message that has been converted.
+fn wipe(v: &mut Value) {
+    match v {
+        Value::Bytes(b) => b.zeroize(),
+        Value::Map(m) => m.iter_mut().for_each(|(_, v)| wipe(v)),
+        Value::Array(a) => a.iter_mut().for_each(wipe),
+        _ => {}
+    }
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn decode_message(bytes: Vec<u8>) -> Result<Message, ProtoError> {
-    let v: Value = ciborium::from_reader(bytes.as_slice()).map_err(|e| ProtoError::Cbor(e.to_string()))?;
-    from_value(v)
+    let bytes = Zeroizing::new(bytes);
+    let mut v: Value = ciborium::from_reader(bytes.as_slice()).map_err(|e| ProtoError::Cbor(e.to_string()))?;
+    let m = from_value(&v);
+    wipe(&mut v);
+    m
 }

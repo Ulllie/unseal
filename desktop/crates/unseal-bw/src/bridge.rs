@@ -49,7 +49,7 @@ pub trait BiometricsProvider: Send + Sync + 'static {
     async fn authenticate(&self, _ctx: RequestCtx) -> bool {
         false
     }
-    /// Passive `Sync` from the extension. The provider decides (enrollment window) whether to keep
+    /// Passive `Sync` from the extension. The provider asks the user whether to keep
     /// the key; the bridge never replies to a Sync.
     async fn on_sync(&self, event: SyncEvent);
     /// A host connection went away: cancel its pending requests.

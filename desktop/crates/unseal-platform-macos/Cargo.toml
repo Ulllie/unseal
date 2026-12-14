@@ -11,6 +11,7 @@ unseal-platform = { path = "../unseal-platform" }
 security-framework = "3"
 core-foundation = "0.10"
 libc = "0.2"
+if-addrs = "0.13"
 zeroize = "1"
 p256 = { version = "0.13", features = ["ecdh"] }
 getrandom = "0.2"

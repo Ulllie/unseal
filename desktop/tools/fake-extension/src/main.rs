@@ -1,5 +1,5 @@
 //! Fake Bitwarden extension background. Usage:
-//!   fake-extension --nm-host <path> [--user-id ID] [--expect-key B64] [--sync-key B64] [--no-unlock] [-- host args...]
+//!   fake-extension --nm-host <path> [--user-id ID] [--expect-key B64] [--sync-key B64] [--garbage] [--no-unlock] [-- host args...]
 //! Spawns the real nm-host with piped stdio (as a browser would) and drives Discover,
 //! GetBiometricsStatus (500 ms) and UnlockBiometrics (60 s) through bitwarden-ipc as BrowserBackground.
 use std::{collections::HashMap, sync::Arc, time::{Duration, Instant}};
@@ -9,6 +9,7 @@ use bitwarden_ipc::{
     HostId, IncomingMessage, InMemorySessionRepository, IpcClient, IpcClientExt, IpcClientImpl, IpcErrorKind,
     NoiseCryptoProvider, NoiseCryptoProviderState, OutgoingMessage, RpcRequest,
 };
+use ciborium::Value as Cbor;
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -137,6 +138,7 @@ async fn main() {
     };
     println!("[ok] connected after {} ms (limit 5000)", (connected_at - started).as_millis());
 
+    let raw = to_host.clone();
     let backend = ExtBackend { to_host, incoming: inc };
     let sessions: InMemorySessionRepository<NoiseCryptoProviderState> = RwLock::new(HashMap::new());
     let client = Arc::new(IpcClientImpl::new(NoiseCryptoProvider::new(), backend, sessions));
@@ -148,6 +150,20 @@ async fn main() {
     match dr {
         Ok(Ok(r)) => println!("[ok] Discover -> version={:?} in {} ms (limit 5000)", r.version, t.elapsed().as_millis()),
         other => fail(&format!("Discover failed: {other:?}")),
+    }
+
+    // packets no honest extension sends, inside the established session: the agent has to survive them
+    if flag("--garbage") {
+        for n in [0usize, 1, 15, 16, 70_000] {
+            let mut p = vec![];
+            let map = |k: &str, v| (Cbor::Text(k.into()), v);
+            let body = Cbor::Map(vec![map("payload", Cbor::Bytes(vec![0; n])), map("nonce", Cbor::Integer(1.into()))]);
+            let frame = Cbor::Map(vec![map("TransportFrame", body)]);
+            ciborium::into_writer(&frame, &mut p).unwrap();
+            raw.send(wire::ipc_message(wire::WireMessage { destination: Endpoint::DesktopRenderer, payload: p, topic: None })).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        println!("[ok] garbage sent");
     }
 
     // 3. status within 500 ms

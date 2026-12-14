@@ -4,7 +4,8 @@
 //! The `SecureKeyStore` (Keychain) holds d_static, m_se_handle, m_bio and `owner`: the chosen way to unlock
 //! and the paired phone with its secrets. `owner` decides for whom keys are wrapped, so it is not a plain file.
 use std::{
-    os::unix::fs::PermissionsExt,
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -116,11 +117,16 @@ fn mode_str(m: HardwareKeyMode) -> &'static str {
 }
 
 fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    // a name of its own, so two writers never share the file
+    let mut id = [0u8; 8];
+    getrandom::getrandom(&mut id).unwrap();
+    let tmp = path.with_extension(format!("{}.tmp", hex(&id)));
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let done = f.write_all(data).and_then(|_| f.sync_all()).and_then(|_| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(done?)
 }
 
 fn read_if_exists(path: &std::path::Path) -> Result<Option<Vec<u8>>, StorageError> {
@@ -137,7 +143,21 @@ impl Storage {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         let s = Self { dir, keys, hw, bio: None, owner_lock: Mutex::new(()), owner_version: watch::channel(0).0 };
         s.import_legacy_owner()?;
+        s.discard_unused_secrets()?;
         Ok(s)
+    }
+
+    /// Before Unseal is set up nothing depends on its secrets, so any that exist are replaced: another
+    /// program may have put them there in advance, to know them later.
+    fn discard_unused_secrets(&self) -> Result<(), StorageError> {
+        let owner = self.owner()?;
+        let in_use = owner.method.is_some() || owner.phone.is_some() || std::fs::read_dir(self.dir.join("vault"))?.next().is_some();
+        if !in_use {
+            for k in ["d_static", "m_se_handle", "m_bio"] {
+                self.keys.delete(k)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn with_biometrics(mut self, bio: Arc<dyn BiometricKey>) -> Self {
@@ -244,6 +264,13 @@ impl Storage {
     /// Handle of the key with this public half, if it still works.
     pub fn bio_handle(&self, public: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         Ok(self.bio_record()?.filter(|r| r.public == hex(public)).and_then(|r| unhex(&r.handle)))
+    }
+
+    /// Will the Touch ID key with this public half never work again, because the fingerprints have changed?
+    /// `false` also when that cannot be told right now.
+    pub fn bio_key_lost(&self, public: &[u8]) -> bool {
+        let readable = self.bio.as_ref().is_some_and(|b| b.state() == BiometricState::Ready && b.enrolled_set().is_some());
+        readable && matches!(self.bio_handle(public), Ok(None))
     }
 
     /// Public half of the Touch ID key; creates the key if there is none or the old one is dead.

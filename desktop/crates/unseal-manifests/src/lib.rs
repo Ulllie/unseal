@@ -85,7 +85,8 @@ pub fn inspect(t: &Target, host_path: &Path) -> State {
         Ok(b) => match serde_json::from_slice::<serde_json::Value>(&b) {
             Ok(v) => {
                 let p = v["path"].as_str().unwrap_or("").to_string();
-                if Path::new(&p) == host_path {
+                // also one that points to an earlier place of Unseal: it must never end up as "the original"
+                if Path::new(&p) == host_path || v["description"] == DESCRIPTION {
                     State::Ours
                 } else {
                     State::Foreign(p)
@@ -137,68 +138,91 @@ struct Entry {
     backup: Option<PathBuf>,
 }
 
-fn load_state(dir: &Path) -> StateFile {
-    std::fs::read(dir.join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// Only a missing file means "nothing changed yet". Going on without the state would lose the way back.
+fn load_state(dir: &Path) -> Result<StateFile, ManifestError> {
+    let p = dir.join("state.json");
+    match std::fs::read(&p) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| ManifestError::Other(format!("{} is damaged: {e}", p.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(StateFile::default()),
+        Err(e) => Err(e.into()),
+    }
 }
 fn save_state(dir: &Path, s: &StateFile) -> Result<(), ManifestError> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("state.json"), serde_json::to_vec_pretty(s).unwrap())?;
+    replace_file(&dir.join("state.json"), &serde_json::to_vec_pretty(s).unwrap())
+}
+fn replace_file(path: &Path, data: &[u8]) -> Result<(), ManifestError> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
 /// Writes manifests. `backup_dir` = e.g. `~/Library/Application Support/Unseal/manifest-backups`.
 /// `overwrite_foreign` must be true to replace a foreign manifest (the UI asks the user first).
 pub fn install(targets: &[Target], host_path: &Path, backup_dir: &Path, overwrite_foreign: bool) -> Result<Vec<(String, Action)>, ManifestError> {
-    let mut st = load_state(backup_dir);
+    let mut st = load_state(backup_dir)?;
+    let steps = plan(targets, host_path);
+    if let Some((t, _)) = steps.iter().find(|(_, a)| matches!(a, Action::BackupForeignThenReplace { .. })).filter(|_| !overwrite_foreign) {
+        return Err(ManifestError::Other(format!("{}: foreign manifest present, user confirmation required", t.name)));
+    }
     let mut done = vec![];
-    for (t, action) in plan(targets, host_path) {
+    for (t, action) in steps {
         let f = file_of(&t);
-        if matches!(action, Action::BackupForeignThenReplace { .. }) && !overwrite_foreign {
-            return Err(ManifestError::Other(format!("{}: foreign manifest present, user confirmation required", t.name)));
-        }
         let mut backup = None;
         if matches!(action, Action::BackupForeignThenReplace { .. }) {
             std::fs::create_dir_all(backup_dir.join(t.id))?;
             let b = backup_dir.join(t.id).join(format!("{HOST_NAME}.json.orig"));
-            std::fs::copy(&f, &b)?;
+            replace_file(&b, &std::fs::read(&f)?)?;
             backup = Some(b);
         }
+        // Recorded before the file is touched: if anything fails from here on, `rollback` knows about it.
+        match st.entries.iter_mut().find(|e| e.manifest == f) {
+            Some(e) if backup.is_some() => e.backup = backup,
+            Some(_) => {}
+            None => st.entries.push(Entry { manifest: f.clone(), backup }),
+        }
+        save_state(backup_dir, &st)?;
         if action != Action::Nothing {
             std::fs::create_dir_all(&t.dir)?;
-            let tmp = f.with_extension("json.tmp");
-            std::fs::write(&tmp, manifest_json(t.family, host_path))?;
-            std::fs::rename(&tmp, &f)?;
-        }
-        if !st.entries.iter().any(|e| e.manifest == f) {
-            st.entries.push(Entry { manifest: f.clone(), backup });
-        } else if backup.is_some() {
-            for e in st.entries.iter_mut().filter(|e| e.manifest == f) {
-                e.backup = backup.clone();
-            }
+            replace_file(&f, manifest_json(t.family, host_path).as_bytes())?;
         }
         done.push((t.id.to_string(), action));
     }
-    save_state(backup_dir, &st)?;
     Ok(done)
 }
 
-/// Restores backups and removes manifests we created.
+fn is_ours(manifest: &Path) -> bool {
+    std::fs::read(manifest).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["description"] == DESCRIPTION)
+}
+
+/// Restores backups and removes manifests we created. A manifest that someone else has written since is
+/// left alone. What fails stays recorded and can be tried again.
 pub fn rollback(backup_dir: &Path) -> Result<usize, ManifestError> {
-    let st = load_state(backup_dir);
-    let mut n = 0;
-    for e in &st.entries {
-        match &e.backup {
-            Some(b) => {
-                std::fs::copy(b, &e.manifest)?;
-            }
-            None => {
-                let _ = std::fs::remove_file(&e.manifest);
+    let mut st = load_state(backup_dir)?;
+    let (mut n, mut failed) = (0, None);
+    st.entries.retain(|e| {
+        if e.manifest.exists() && !is_ours(&e.manifest) {
+            return false;
+        }
+        let r = match &e.backup {
+            Some(b) => std::fs::read(b).map_err(ManifestError::from).and_then(|d| replace_file(&e.manifest, &d)),
+            None => match std::fs::remove_file(&e.manifest) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            },
+        };
+        match r {
+            Ok(()) => n += 1,
+            Err(err) => {
+                failed = Some(err);
+                return true;
             }
         }
-        n += 1;
-    }
-    save_state(backup_dir, &StateFile::default())?;
-    Ok(n)
+        false
+    });
+    save_state(backup_dir, &st)?;
+    failed.map_or(Ok(n), Err)
 }
 
 #[cfg(test)]
@@ -234,6 +258,36 @@ mod tests {
         rollback(&backups).unwrap();
         assert!(matches!(inspect(bw, host), State::Foreign(_)), "foreign manifest restored");
         assert_eq!(inspect(&targets[1], host), State::Missing, "created manifests removed");
+        std::fs::remove_dir_all(home).ok();
+    }
+
+    #[test]
+    fn the_way_back_survives_failures_and_moves() {
+        let home = tmp();
+        let (old, new) = (Path::new("/Applications/Unseal.app/host"), Path::new("/Users/x/Applications/Unseal.app/host"));
+        let targets = macos_targets(&home);
+        let backups = home.join("backups");
+        let theirs = r#"{"name":"com.8bit.bitwarden","path":"/Applications/Bitwarden.app/desktop_proxy"}"#;
+        std::fs::create_dir_all(&targets[0].dir).unwrap();
+        std::fs::write(file_of(&targets[0]), theirs).unwrap();
+        // the second browser cannot be written: a file is in the way of its directory
+        let blocker = targets[1].dir.parent().unwrap().to_path_buf();
+        std::fs::write(&blocker, "x").unwrap();
+        assert!(install(&targets, old, &backups, true).is_err());
+        std::fs::remove_file(&blocker).unwrap();
+
+        // Unseal has moved: its own manifest is not taken for the original
+        assert_eq!(inspect(&targets[0], new), State::Ours);
+        install(&targets, new, &backups, true).unwrap();
+        // the user has installed Bitwarden Desktop again for Firefox meanwhile
+        std::fs::write(file_of(&targets[2]), theirs).unwrap();
+        assert_eq!(rollback(&backups).unwrap(), 2);
+        assert_eq!(std::fs::read_to_string(file_of(&targets[0])).unwrap(), theirs);
+        assert_eq!(std::fs::read_to_string(file_of(&targets[2])).unwrap(), theirs);
+        assert!(!file_of(&targets[1]).exists());
+
+        std::fs::write(backups.join("state.json"), "{").unwrap();
+        assert!(install(&targets, new, &backups, true).is_err(), "a damaged record is not overwritten");
         std::fs::remove_dir_all(home).ok();
     }
 }

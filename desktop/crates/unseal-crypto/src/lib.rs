@@ -1,7 +1,7 @@
 //! VaultBlob v2.
 //!
 //! ```text
-//! blob  = CBOR{ v:2, bw_user_id, desktop_id, created_at, slots:[slot] }
+//! blob  = CBOR{ v:2, bw_user_id, desktop_id, created_at, slots:[slot], key_tag? }
 //! slot  = { slot_id(16), kind, recipient, e_pub(65), nonce(12), ct }
 //! kind  = "phone"     recipient = { phone_id, p_unlock_pub, m_se_pub }   ikm = share_p || Z_m
 //!       | "local_bio" recipient = { m_bio_pub }                          ikm = Z_bio
@@ -14,6 +14,7 @@
 use aes_gcm::{aead::Aead, aead::Payload, Aes256Gcm, KeyInit, Nonce};
 use ciborium::value::Value;
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use p256::{
     ecdh::diffie_hellman,
     elliptic_curve::sec1::ToEncodedPoint,
@@ -70,6 +71,18 @@ pub struct Slot {
 pub struct VaultBlob {
     pub header: Header,
     pub slots: Vec<Slot>,
+    /// `key_tag` of the wrapped key, to notice that the account has a new one. Missing in older files.
+    /// Not authenticated: whoever edits it causes a question, nothing else.
+    pub key_tag: Option<Vec<u8>>,
+}
+
+/// Recognizes `user_key` without revealing it: the key is random and at least 256 bits long, so it
+/// cannot be guessed from the tag.
+pub fn key_tag(header: &Header, user_key: &[u8]) -> Vec<u8> {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(user_key).expect("any length");
+    mac.update(b"unseal/v2/key-tag");
+    mac.update(&cbor(&header_value(header)));
+    mac.finalize().into_bytes()[..16].to_vec()
 }
 
 fn t(s: &str) -> Value {
@@ -142,6 +155,9 @@ impl VaultBlob {
             _ => unreachable!(),
         };
         h.push((t("slots"), Value::Array(slots)));
+        if let Some(tag) = &self.key_tag {
+            h.push((t("key_tag"), b(tag)));
+        }
         cbor(&Value::Map(h))
     }
 
@@ -200,7 +216,11 @@ impl VaultBlob {
                 });
             }
         }
-        Ok(Self { header, slots })
+        let key_tag = match get(&m, "key_tag") {
+            Some(Value::Bytes(b)) => Some(b),
+            _ => None,
+        };
+        Ok(Self { header, slots, key_tag })
     }
 
     /// Remove all slots of a kind (unpair / phone replaced). Returns true if anything was removed.
@@ -353,9 +373,10 @@ mod tests {
         let (m_sk, m_pub) = kp();
         let phone_id = vec![3u8; 16];
         let slot = wrap_phone_slot(&header, &phone_id, &p_pub, &m_pub, b"USER-KEY-B64").unwrap();
-        let blob = VaultBlob { header: header.clone(), slots: vec![slot.clone()] };
-        let blob = VaultBlob::from_bytes(&blob.to_bytes()).unwrap();
-        assert_eq!(blob.slots[0], slot);
+        let blob = VaultBlob { header: header.clone(), slots: vec![slot.clone()], key_tag: Some(key_tag(&header, b"USER-KEY-B64")) };
+        let back = VaultBlob::from_bytes(&blob.to_bytes()).unwrap();
+        assert_eq!(back, blob);
+        assert_ne!(blob.key_tag, Some(key_tag(&header, b"OTHER-KEY")));
 
         let share = phone_side(&p_sk, &slot, &header, &phone_id, &p_pub);
         let zm = diffie_hellman(m_sk.to_nonzero_scalar(), pubkey(&slot.e_pub).unwrap().as_affine());
@@ -400,7 +421,7 @@ mod tests {
         let header = Header { bw_user_id: "u1".into(), desktop_id: vec![9; 16], created_at: 1 };
         let (sk, pk) = kp();
         let slot = wrap_bio_slot(&header, &pk, b"USER-KEY-B64").unwrap();
-        let blob = VaultBlob::from_bytes(&VaultBlob { header: header.clone(), slots: vec![slot.clone()] }.to_bytes()).unwrap();
+        let blob = VaultBlob::from_bytes(&VaultBlob { header: header.clone(), slots: vec![slot.clone()], key_tag: None }.to_bytes()).unwrap();
         assert_eq!(blob.slots[0], slot);
         let z = diffie_hellman(sk.to_nonzero_scalar(), pubkey(&slot.e_pub).unwrap().as_affine());
         assert_eq!(&**unwrap_bio_slot(&header, &slot, z.raw_secret_bytes()).unwrap(), b"USER-KEY-B64");
@@ -421,6 +442,7 @@ mod tests {
         let blob = VaultBlob {
             header,
             slots: vec![Slot { slot_id: vec![1; 16], kind: "future".into(), recipient: Recipient::Other(rec), e_pub: vec![4; 65], nonce: vec![0; 12], ct: vec![1, 2, 3] }],
+            key_tag: None,
         };
         assert_eq!(VaultBlob::from_bytes(&blob.to_bytes()).unwrap(), blob);
     }

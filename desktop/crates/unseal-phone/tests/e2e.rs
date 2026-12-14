@@ -3,7 +3,7 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use phone_sim::SimPhone;
-use unseal_core::{Approver, ApproverKind, BiometricApprover, Enrollment, NewOwner, StatusKind, Storage, UnlockCoordinator};
+use unseal_core::{Approver, ApproverKind, BiometricApprover, Enrollment, NewOwner, OfferReason, StatusKind, Storage, UnlockCoordinator, UnlockEvent};
 use unseal_phone::{PairingEvent, PhoneApprover, PhoneService};
 use unseal_platform::{BiometricKey, BiometricState, Discovery, HardwareKey, Notifier, OwnerCheck, PlatformError, SecureKeyStore};
 use unseal_platform_macos::{FileStore, KeychainFallbackKey, SecureEnclaveKey};
@@ -109,11 +109,11 @@ async fn pair_enroll_unlock_deny_unpair() {
     assert_eq!(coord.status("user-1"), StatusKind::NotEnabled);
 
     // a new account is only offered: nothing on disk until the user agrees, repeats stay silent
-    let offer = |u: &str| coord.offer_key(u, KEY.to_string().into(), "TestBrowser", false);
+    let offer = |u: &str| coord.offer_key(u, KEY.to_string().into(), "TestBrowser");
     assert_eq!(offer("user-1"), Enrollment::Offered);
     assert_eq!(offer("user-1"), Enrollment::Dropped);
     assert_eq!(offer("user-2"), Enrollment::Dropped, "one question at a time");
-    assert_eq!(coord.pending_offer().map(|o| (o.user_id, o.browser, o.replaces)), Some(("user-1".into(), "TestBrowser".into(), None)));
+    assert_eq!(coord.pending_offer().map(|o| (o.user_id, o.browser, o.reason)), Some(("user-1".into(), "TestBrowser".into(), OfferReason::New)));
     assert!(storage.vault_load("user-1").unwrap().is_none());
     assert!(coord.accept_offer("user-2").await.is_err(), "consent is bound to the account shown");
 
@@ -124,16 +124,16 @@ async fn pair_enroll_unlock_deny_unpair() {
     coord.decline_offer("user-2");
     assert!(storage.vault_list().is_empty());
 
-    // the enrollment window (menu item) is consent by itself, even after "Not now"
-    coord.open_enrollment();
-    assert_eq!(offer("user-2"), Enrollment::Enrolled);
+    // the menu item asks again, but saves nothing by itself
+    coord.reset_offers();
+    assert_eq!(offer("user-2"), Enrollment::Offered);
+    assert!(storage.vault_list().is_empty());
 
     // consent saves the offered key; a connected account is never offered again
     coord.reset_offers();
     assert_eq!(offer("user-1"), Enrollment::Offered);
     coord.accept_offer("user-1").await.unwrap();
     assert_eq!(offer("user-1"), Enrollment::Dropped);
-    storage.vault_remove("user-2").unwrap();
     assert_eq!(coord.status("user-1"), StatusKind::Available);
     let before = storage.vault_load("user-1").unwrap().unwrap();
     let raw = std::fs::read_dir(storage.dir.join("vault")).unwrap().next().unwrap().unwrap().path();
@@ -248,7 +248,7 @@ fn kinds(s: &Storage, user: &str) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn touch_id_without_a_phone() {
     let (storage, touch, coord, _svc, _d) = touch_setup();
-    let offer = |u: &str| coord.offer_key(u, KEY.to_string().into(), "TestBrowser", false);
+    let offer = |u: &str| coord.offer_key(u, KEY.to_string().into(), "TestBrowser");
     let set = |f: &dyn Fn(&mut Finger)| f(&mut touch.0.lock().unwrap());
     let unlock = || coord.unlock(1, "user-1", "TestBrowser", "me");
 
@@ -307,13 +307,17 @@ async fn new_fingerprints_need_consent_again() {
     let (storage, touch, coord, _svc, _d) = touch_setup();
     storage.set_method(Some(ApproverKind::LocalBiometric)).unwrap();
     touch.0.lock().unwrap().answer = Some(true);
-    let offer = || coord.offer_key("user-1", KEY.to_string().into(), "B", false);
+    let offer = || coord.offer_key("user-1", KEY.to_string().into(), "B");
     offer();
     coord.accept_offer("user-1").await.unwrap();
     touch.0.lock().unwrap().set = 7;
+    let mut events = coord.events();
     assert!(coord.unlock(1, "user-1", "B", "me").await.is_none(), "the old key is dead");
+    assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|e| matches!(e, UnlockEvent::FingerprintsChanged { .. })), "and the user learns why");
+    assert!(coord.change_owner(NewOwner::PairedPhone).await.is_err());
     assert!(touch.0.lock().unwrap().prompts.is_empty(), "and does not even prompt");
     assert_eq!(offer(), Enrollment::Offered, "asked, not replaced silently");
+    assert_eq!(coord.pending_offer().unwrap().reason, OfferReason::FingerprintsChanged);
     coord.accept_offer("user-1").await.unwrap();
     assert!(coord.unlock(1, "user-1", "B", "me").await.is_some());
 }
@@ -322,7 +326,7 @@ async fn new_fingerprints_need_consent_again() {
 async fn switching_between_phone_and_touch_id() {
     let (storage, touch, coord, svc, owner, _d) = touch_setup_with(false);
     let set = |answer| touch.0.lock().unwrap().answer = Some(answer);
-    let offer = || coord.offer_key("user-1", KEY.to_string().into(), "B", false);
+    let offer = || coord.offer_key("user-1", KEY.to_string().into(), "B");
 
     // the first choice needs the owner of this Mac
     assert!(coord.change_owner(NewOwner::TouchId).await.is_err());
@@ -375,12 +379,12 @@ async fn switching_between_phone_and_touch_id() {
     assert!(storage.vault_list().is_empty());
 }
 
-/// Review finding 1: whoever manages to change the record of the chosen way still does not get the key.
+/// Whoever manages to change the record of the chosen way still does not get the key.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_never_moves_silently() {
     let (storage, touch, coord, _svc, owner, _d) = touch_setup_with(true);
     touch.0.lock().unwrap().answer = Some(true);
-    let offer = || coord.offer_key("user-1", KEY.to_string().into(), "B", false);
+    let offer = || coord.offer_key("user-1", KEY.to_string().into(), "B");
     coord.change_owner(NewOwner::TouchId).await.unwrap();
     offer();
     coord.accept_offer("user-1").await.unwrap();
@@ -390,9 +394,9 @@ async fn a_key_never_moves_silently() {
     storage.save_pairing(&p).unwrap();
     coord.unlock(1, "user-1", "B", "me").await.expect("the old way still opens it");
     assert_eq!(kinds(&storage, "user-1"), ["local_bio"], "an unlock does not hand the key over");
-    coord.open_enrollment();
-    assert_eq!(offer(), Enrollment::Offered, "not even inside the enrollment window");
-    assert!(coord.pending_offer().unwrap().replaces.is_some());
+    coord.reset_offers();
+    assert_eq!(offer(), Enrollment::Offered);
+    assert_eq!(coord.pending_offer().unwrap().reason, OfferReason::OtherOwner("Touch ID".into()));
     owner.set(false);
     owner.asked();
     assert!(coord.accept_offer("user-1").await.is_err());
@@ -400,7 +404,7 @@ async fn a_key_never_moves_silently() {
     assert_eq!(kinds(&storage, "user-1"), ["local_bio"]);
 }
 
-/// Review finding 2: "Codes match" counts for one connection, and a failure afterwards burns the QR.
+/// "Codes match" counts for one connection, and a failure afterwards burns the QR.
 #[tokio::test(flavor = "multi_thread")]
 async fn confirmation_does_not_pass_to_another_phone() {
     let (storage, _touch, coord, svc, _d) = touch_setup();
@@ -424,12 +428,12 @@ async fn confirmation_does_not_pass_to_another_phone() {
     assert!(storage.load_pairing().unwrap().is_none());
 }
 
-/// Review finding 3: the request on the screen cannot be swapped by another program.
+/// The request on the screen cannot be swapped by another program.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_program_cannot_replace_a_request() {
     let (_storage, touch, coord, _svc, _d) = touch_setup();
     coord.change_owner(NewOwner::TouchId).await.unwrap();
-    coord.offer_key("user-1", KEY.to_string().into(), "B", false);
+    coord.offer_key("user-1", KEY.to_string().into(), "B");
     coord.accept_offer("user-1").await.unwrap();
     let ask = |conn, name: &'static str| {
         let c = coord.clone();
@@ -454,12 +458,12 @@ async fn another_program_cannot_replace_a_request() {
     assert!(ask(1, "Zen").await.unwrap());
 }
 
-/// Review finding 4: an open session of a replaced phone is useless.
+/// An open session of a replaced phone is useless.
 #[tokio::test(flavor = "multi_thread")]
 async fn replaced_phone_loses_its_open_session() {
     let (storage, svc, coord, mut old, _d) = setup().await;
     let desktop = unseal_core::hex(&storage.identity("x").unwrap().desktop_id);
-    coord.offer_key("user-1", KEY.to_string().into(), "B", false);
+    coord.offer_key("user-1", KEY.to_string().into(), "B");
     coord.accept_offer("user-1").await.unwrap();
     let c = coord.clone();
     let t = tokio::spawn(async move { c.unlock(1, "user-1", "B", "me").await.is_some() });
@@ -481,12 +485,12 @@ async fn replaced_phone_loses_its_open_session() {
     assert!(svc.session_port().is_none());
 }
 
-/// Review finding 5: a connection that fails the handshake is closed by the Mac, not kept for the peer.
+/// A connection that fails the handshake is closed by the Mac, not kept for the peer.
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_connections_are_closed() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (_storage, svc, coord, _phone, _d) = setup().await;
-    coord.offer_key("user-1", KEY.to_string().into(), "B", false);
+    coord.offer_key("user-1", KEY.to_string().into(), "B");
     coord.accept_offer("user-1").await.unwrap();
     let c = coord.clone();
     let t = tokio::spawn(async move { c.unlock(1, "user-1", "B", "me").await.is_some() });
@@ -545,4 +549,83 @@ fn older_data_is_taken_over() {
     std::fs::write(dir.0.join("config.json"), cfg("touch_id")).unwrap();
     std::fs::write(dir.0.join("phone.json"), phone.replace("Old", "Evil")).unwrap();
     assert_eq!((open().method(), open().load_pairing().unwrap().unwrap().name), (Some(ApproverKind::Phone), "Old".into()));
+}
+
+/// A new encryption key of a connected account is noticed, and asked about.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_account_key_is_offered() {
+    let (storage, touch, coord, _svc, _d) = touch_setup();
+    touch.0.lock().unwrap().answer = Some(true);
+    coord.change_owner(NewOwner::TouchId).await.unwrap();
+    let offer = |key: &str| coord.offer_key("user-1", key.to_string().into(), "B");
+    offer(KEY);
+    coord.accept_offer("user-1").await.unwrap();
+    assert_eq!(offer(KEY), Enrollment::Dropped);
+
+    let new = KEY.replace("AAEC", "ZZZZ");
+    assert_eq!(offer(&new), Enrollment::Offered);
+    assert_eq!(coord.pending_offer().unwrap().reason, OfferReason::KeyChanged);
+    assert_eq!(coord.unlock(1, "user-1", "B", "me").await.as_deref().map(|s| s.as_str()), Some(KEY), "not replaced without consent");
+    coord.accept_offer("user-1").await.unwrap();
+    assert_eq!(coord.unlock(1, "user-1", "B", "me").await.as_deref().map(|s| s.as_str()), Some(new.as_str()));
+
+    // a file of an older version learns its tag at the next unlock
+    let mut b = storage.vault_load("user-1").unwrap().unwrap();
+    b.key_tag = None;
+    storage.vault_save(&b).unwrap();
+    assert_eq!(offer(KEY), Enrollment::Dropped);
+    coord.unlock(1, "user-1", "B", "me").await.unwrap();
+    assert_eq!(offer(KEY), Enrollment::Offered);
+}
+
+/// Secrets that exist before Unseal is set up are not used.
+#[test]
+fn prepared_secrets_are_discarded() {
+    let d = tempdir::D::new();
+    let keys = Arc::new(FileStore::new(d.0.join("keys")).unwrap());
+    let open = || Storage::open(d.0.clone(), keys.clone(), Arc::new(SecureEnclaveKey)).unwrap().with_biometrics(Arc::new(FakeTouch::default()));
+    for k in ["d_static", "m_se_handle", "m_bio"] {
+        keys.put(k, b"planted").unwrap();
+    }
+    let s = open();
+    assert!(keys.get("d_static").unwrap().is_none() && keys.get("m_bio").unwrap().is_none());
+    let own = s.identity("Mac").unwrap().d_static_priv;
+    s.set_method(Some(ApproverKind::LocalBiometric)).unwrap();
+    assert_eq!(*open().identity("Mac").unwrap().d_static_priv, *own, "kept once Unseal is set up");
+}
+
+/// Silent connections from the network keep neither the paired phone nor a pairing out.
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_connections_do_not_block_the_phone() {
+    let (storage, svc, coord, mut phone, _d) = setup().await;
+    let desktop = unseal_core::hex(&storage.identity("x").unwrap().desktop_id);
+    coord.offer_key("user-1", KEY.to_string().into(), "B");
+    coord.accept_offer("user-1").await.unwrap();
+    let c = coord.clone();
+    let t = tokio::spawn(async move { c.unlock(1, "user-1", "B", "me").await.is_some() });
+    let addr = wait_port(&svc).await;
+    let mut silent = vec![];
+    for _ in 0..40 {
+        silent.push(tokio::net::TcpStream::connect(addr).await.unwrap());
+    }
+    assert_eq!(phone.unlock(&desktop, addr, true, Duration::from_secs(2)).await.unwrap(), ["ok"]);
+    assert!(t.await.unwrap());
+
+    let mut ps = svc.start_pairing(coord.clone()).await.unwrap();
+    let q = unseal_proto::qr_decode(ps.qr.clone()).unwrap();
+    for _ in 0..40 {
+        silent.push(tokio::net::TcpStream::connect(("127.0.0.1", q.port)).await.unwrap());
+    }
+    let (qr, ctl) = (ps.qr.clone(), ps.control.clone());
+    let ui = tokio::spawn(async move {
+        while let Some(e) = ps.events.recv().await {
+            if let PairingEvent::SasReady { sas, .. } = e {
+                ctl.confirm(&sas);
+            }
+        }
+    });
+    let t0 = std::time::Instant::now();
+    phone.pair(&qr, |_| true).await.unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    ui.await.unwrap();
 }

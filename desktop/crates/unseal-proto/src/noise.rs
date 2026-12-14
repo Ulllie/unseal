@@ -4,7 +4,7 @@ use snow::{Builder, HandshakeState, TransportState};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-use crate::{message, Message, ProtoError, NOISE_PARAMS, PROLOGUE_PAIR, PROLOGUE_SESSION};
+use crate::{Message, ProtoError, NOISE_PARAMS, PROLOGUE_PAIR, PROLOGUE_SESSION};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -162,6 +162,7 @@ impl NoiseSession {
     }
 
     pub fn encrypt(&self, plaintext: Vec<u8>) -> Result<Vec<u8>, ProtoError> {
+        let plaintext = Zeroizing::new(plaintext);
         let mut st = self.st.lock().unwrap();
         match &mut st.inner {
             Inner::Transport(t) => {
@@ -192,15 +193,11 @@ impl NoiseSession {
 
     /// CBOR-encode and encrypt one message into one Noise transport frame payload.
     pub fn seal_message(&self, msg: Message) -> Result<Vec<u8>, ProtoError> {
-        let pt = Zeroizing::new(crate::encode_message(msg)?);
-        self.encrypt(pt.to_vec())
+        self.encrypt(crate::encode_message(msg)?)
     }
 
     pub fn open_message(&self, ciphertext: Vec<u8>) -> Result<Message, ProtoError> {
-        let pt = Zeroizing::new(self.decrypt(ciphertext)?);
-        message::from_value(
-            ciborium::from_reader(pt.as_slice()).map_err(|e| ProtoError::Cbor(e.to_string()))?,
-        )
+        crate::decode_message(self.decrypt(ciphertext)?)
     }
 }
 
@@ -221,5 +218,27 @@ impl NoiseSession {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Packets shorter than the authentication tag used to panic inside `snow` before 0.10.3.
+    #[test]
+    fn short_packets_are_an_error() {
+        let (p, d) = (generate_static_keypair(), generate_static_keypair());
+        let a = NoiseSession::new_initiator(NoiseMode::Session, p.private_key, d.public_key, vec![1; 32]).unwrap();
+        let b = NoiseSession::new_responder(NoiseMode::Session, d.private_key, vec![1; 32]).unwrap();
+        for n in [0, 1, 15, 40] {
+            assert!(NoiseSession::new_responder(NoiseMode::Session, vec![2; 32], vec![1; 32]).unwrap().read_handshake(vec![0; n]).is_err());
+        }
+        b.read_handshake(a.write_handshake().unwrap()).unwrap();
+        a.read_handshake(b.write_handshake().unwrap()).unwrap();
+        for n in [0, 1, 15, 16, 17] {
+            assert!(b.open_message(vec![0; n]).is_err());
+        }
+        assert_eq!(b.open_message(a.seal_message(Message::Unpair).unwrap()).unwrap(), Message::Unpair);
     }
 }

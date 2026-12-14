@@ -12,6 +12,10 @@ use tokio::sync::{broadcast, mpsc};
 
 use crate::wire;
 
+/// One Noise message. Everything an extension says to the desktop is far smaller, and the SDK expects
+/// that a decrypted message fits into a buffer of this size.
+const MAX_PAYLOAD: usize = 65_535;
+
 #[derive(Debug)]
 pub enum BackendError {
     Unreachable,
@@ -74,6 +78,10 @@ impl HostBackend {
             }
         };
         if env.kind != wire::TYPE_IPC || env.message.destination != Endpoint::DesktopRenderer {
+            return;
+        }
+        if env.message.payload.len() > MAX_PAYLOAD {
+            tracing::warn!(id, bytes = env.message.payload.len(), "oversized message dropped");
             return;
         }
         let _ = self.inner.incoming.send(IncomingMessage {

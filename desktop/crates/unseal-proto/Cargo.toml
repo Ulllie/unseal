@@ -14,7 +14,7 @@ default = []
 uniffi = ["dep:uniffi"]
 
 [dependencies]
-snow = "0.10"
+snow = "0.10.3"
 ciborium = "0.2"
 hkdf = "0.12"
 hmac = "0.12"

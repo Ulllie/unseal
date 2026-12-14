@@ -16,7 +16,7 @@ use unseal_platform::{Discovery, Notifier};
 use unseal_proto::{Message, NoiseMode, NoiseSession, PendingRequest};
 use zeroize::Zeroizing;
 
-use crate::net::{self, ACCEPT_RETRY, HANDSHAKE_TIMEOUT, IDLE_TIMEOUT, MAX_CONNECTIONS};
+use crate::net::{self, Channel, Strangers, ACCEPT_RETRY, IDLE_TIMEOUT, MAX_CONNECTIONS};
 
 pub(crate) enum Resp {
     Share { share: Vec<u8>, result_tx: oneshot::Sender<ResultStatus> },
@@ -45,6 +45,7 @@ pub struct PhoneService {
     listener: Mutex<Option<ListenerHandle>>,
     version: watch::Sender<u64>,
     conns: Arc<Semaphore>,
+    pub(crate) strangers: Arc<Strangers>,
     app_version: String,
 }
 
@@ -74,6 +75,7 @@ impl PhoneService {
             listener: Mutex::new(None),
             version: watch::channel(0).0,
             conns: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            strangers: Arc::default(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
         })
     }
@@ -118,16 +120,12 @@ impl PhoneService {
                     tracing::debug!(%peer, "rejected non-private peer");
                     continue;
                 }
-                let Ok(permit) = me.conns.clone().try_acquire_owned() else {
-                    tokio::spawn(async move { reject(s, "busy").await });
-                    continue;
-                };
+                let stranger = me.strangers.admit(peer.ip());
                 let me2 = me.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = me2.session(s).await {
+                    if let Err(e) = me2.session(s, stranger).await {
                         tracing::debug!(error = %e, "phone session ended");
                     }
-                    drop(permit);
                 });
             }
         });
@@ -201,26 +199,17 @@ impl PhoneService {
         })
     }
 
-    async fn session(self: Arc<Self>, stream: TcpStream) -> Result<(), String> {
+    async fn session(self: Arc<Self>, stream: TcpStream, stranger: net::Stranger) -> Result<(), String> {
         let mut owner = self.storage.owner_changes(); // before reading, so no change is missed
         let Some(pairing) = self.storage.load_pairing().map_err(|e| e.to_string())? else {
             reject(stream, "unknown_phone").await;
             return Err("not paired".into());
         };
         let ident = self.storage.identity("Mac").map_err(|e| e.to_string())?;
-        let (rd, mut wr) = net::split(stream);
-        let mut rx = net::spawn_reader(rd);
         let noise = NoiseSession::new_responder(NoiseMode::Session, ident.d_static_priv.to_vec(), pairing.psk_lt.to_vec()).map_err(|e| e.to_string())?;
-        let m1 = tokio::time::timeout(HANDSHAKE_TIMEOUT, rx.recv()).await.map_err(|_| "handshake timeout")?.ok_or("closed")?;
-        noise.read_handshake(m1).map_err(|e| e.to_string())?;
-        if noise.remote_static_public().as_deref() != Some(pairing.p_static_pub.as_slice()) {
-            if let Ok(f) = unseal_proto::encode_prehandshake_error("unknown_phone".into()) {
-                use tokio::io::AsyncWriteExt;
-                let _ = wr.write_all(&f).await;
-            }
-            return Err("unknown phone static key".into());
-        }
-        net::write_frame(&mut wr, noise.write_handshake().map_err(|e| e.to_string())?).await.map_err(|e| e.to_string())?;
+        let known = |key: Option<Vec<u8>>| if key.as_deref() == Some(pairing.p_static_pub.as_slice()) { Ok(()) } else { Err("unknown_phone") };
+        let Channel { noise, mut rx, mut wr } = net::handshake(stream, stranger, noise, known).await?;
+        let _permit = self.conns.try_acquire().map_err(|_| "too many sessions of the phone")?;
 
         let mut ver = self.version.subscribe();
         let (res_tx, mut res_rx) = mpsc::unbounded_channel::<(Vec<u8>, ResultStatus)>();

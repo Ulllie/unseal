@@ -9,6 +9,7 @@ license.workspace = true
 unseal-proto = { path = "../unseal-proto" }
 p256 = { version = "0.13", features = ["ecdh"] }
 hkdf = "0.12"
+hmac = "0.12"
 sha2 = "0.10"
 aes-gcm = "0.10"
 ciborium = "0.2"

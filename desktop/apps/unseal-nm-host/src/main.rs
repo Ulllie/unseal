@@ -66,7 +66,7 @@ fn main() {
 
     // agent -> browser
     let out = stdout.clone();
-    let t = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         while let Ok(Some(frame)) = lipc::read_frame(&mut rd) {
             let mut o = out.lock().unwrap();
             if lipc::nm_write(&mut *o, &frame).is_err() {
