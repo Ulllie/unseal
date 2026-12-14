@@ -8,7 +8,7 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 
-use crate::core::Agent;
+use crate::agent::Agent;
 
 pub fn ctl_path() -> std::path::PathBuf {
     unseal_localipc::data_dir().join("ctl.sock")
@@ -68,7 +68,7 @@ mod dev {
     use unseal_phone::PairingEvent;
     use zeroize::Zeroizing;
 
-    use crate::core::Agent;
+    use crate::agent::Agent;
 
     pub async fn handle(cmd: &str, arg: Option<&str>, mut lines: Lines<BufReader<OwnedReadHalf>>, mut wr: OwnedWriteHalf, agent: Arc<Agent>) -> std::io::Result<()> {
         match cmd {

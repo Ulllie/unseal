@@ -1,4 +1,4 @@
-//! UDS server for nm-host connections.
+//! The socket `unseal-nm-host` connects to: one connection per browser whose extension is running.
 use std::{
     os::{fd::AsRawFd, unix::fs::PermissionsExt},
     sync::{

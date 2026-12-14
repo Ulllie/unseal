@@ -63,10 +63,6 @@ impl HostBackend {
         self.inner.hosts.lock().unwrap().remove(&id);
     }
 
-    pub fn connected_hosts(&self) -> Vec<i32> {
-        self.inner.hosts.lock().unwrap().keys().copied().collect()
-    }
-
     /// Feed a JSON text received from host `id` (browser -> agent). Non-IPC and non-`DesktopRenderer`
     /// messages are dropped.
     pub fn deliver_from_host(&self, id: i32, json: &str) {

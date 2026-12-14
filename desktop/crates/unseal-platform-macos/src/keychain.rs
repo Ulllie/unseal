@@ -34,9 +34,6 @@ impl KeychainStore {
 }
 
 impl SecureKeyStore for KeychainStore {
-    fn describe(&self) -> &'static str {
-        "macOS Keychain (file-based)"
-    }
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError> {
         let _g = self.lock.lock().unwrap();
         match get_generic_password(self.service, name) {
@@ -83,9 +80,6 @@ impl FileStore {
 }
 
 impl SecureKeyStore for FileStore {
-    fn describe(&self) -> &'static str {
-        "INSECURE dev file store"
-    }
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError> {
         match std::fs::read(self.path(name)) {
             Ok(v) => Ok(Some(Zeroizing::new(v))),

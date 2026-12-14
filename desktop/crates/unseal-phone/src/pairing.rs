@@ -9,7 +9,7 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
-use unseal_core::{hex, now_unix, NewOwner, PhoneKind, PhonePairing, UnlockCoordinator};
+use unseal_core::{hex, now_unix, NewHolder, PhoneKind, PhonePairing, UnlockCoordinator};
 use unseal_proto::{Message, NoiseMode, NoiseSession, QrPayload};
 use zeroize::Zeroizing;
 
@@ -45,10 +45,10 @@ pub trait PairingGate: Send + Sync {
 #[async_trait::async_trait]
 impl PairingGate for UnlockCoordinator {
     async fn adopt(&self, phone: PhonePairing) -> Result<(), String> {
-        self.change_owner(NewOwner::Phone(phone)).await
+        self.change_holder(NewHolder::Phone(phone)).await
     }
     fn asks_on_mac(&self, phone: &PhonePairing) -> bool {
-        !self.asks_present_holder(&NewOwner::Phone(phone.clone()))
+        !self.asks_present_holder(&NewHolder::Phone(phone.clone()))
     }
 }
 

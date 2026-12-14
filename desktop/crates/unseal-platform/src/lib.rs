@@ -64,7 +64,6 @@ pub trait OwnerCheck: Send + Sync {
 
 /// Small named secrets (static keys, PSKs, key blobs).
 pub trait SecureKeyStore: Send + Sync {
-    fn describe(&self) -> &'static str;
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformError>;
     fn put(&self, name: &str, value: &[u8]) -> Result<(), PlatformError>;
     fn delete(&self, name: &str) -> Result<(), PlatformError>;
@@ -73,12 +72,6 @@ pub trait SecureKeyStore: Send + Sync {
 /// Local notifications ("open Unseal on your phone").
 pub trait Notifier: Send + Sync {
     fn notify(&self, title: &str, body: &str);
-}
-
-/// Launch at login.
-pub trait Autostart: Send + Sync {
-    fn is_enabled(&self) -> bool;
-    fn set_enabled(&self, on: bool) -> Result<(), PlatformError>;
 }
 
 /// mDNS / DNS-SD advertisement. Only alive while a request or pairing is pending.

@@ -1,4 +1,4 @@
-//! Compiles the SwiftUI part of the UI (`swift/Welcome.swift`) into a static library.
+//! Compiles the SwiftUI part of the UI (`swift/ChooseMethod.swift`) into a static library.
 use std::{path::PathBuf, process::Command};
 
 fn main() {
@@ -14,7 +14,7 @@ fn main() {
         .arg(format!("{arch}-apple-macos13.0"))
         .arg("-o")
         .arg(&lib)
-        .arg("swift/Welcome.swift")
+        .arg("swift/ChooseMethod.swift")
         .status()
         .expect("swiftc not found (install Command Line Tools)");
     assert!(status.success(), "swiftc failed");

@@ -1,11 +1,11 @@
-//! Agent core: wires coordinator, phone service and bridge provider; control surface shared by menu and `ctl`.
+//! `Agent`: ties the coordinator, the phone service and the Bitwarden bridge together. What the menu and `ctl` can do.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
 };
 
 use unseal_bw::{BiometricsProvider, BiometricsStatus, RequestCtx, SyncEvent, SyncState};
-use unseal_core::{short_account, ApproverKind, Enrollment, NewOwner, PhoneKind, StatusKind, Storage, UnlockCoordinator};
+use unseal_core::{short_account, ApproverKind, Enrollment, NewHolder, PhoneKind, StatusKind, Storage, UnlockCoordinator};
 use unseal_phone::{PairingControl, PairingSession, PhoneService};
 use zeroize::Zeroizing;
 
@@ -64,14 +64,14 @@ impl Agent {
         Ok(s)
     }
 
-    /// Use Touch ID from now on. Asks for approval, see `UnlockCoordinator::change_owner`.
+    /// Use Touch ID from now on. Asks for approval, see `UnlockCoordinator::change_holder`.
     pub async fn choose_touch_id(&self) -> Result<(), String> {
-        self.coordinator.change_owner(NewOwner::TouchId).await
+        self.coordinator.change_holder(NewHolder::TouchId).await
     }
 
     /// Back to the phone that is already paired.
     pub async fn choose_paired_phone(&self) -> Result<(), String> {
-        self.coordinator.change_owner(NewOwner::PairedPhone).await
+        self.coordinator.change_holder(NewHolder::PairedPhone).await
     }
 
     /// The user says the phone shows `sas`, the code that was on this screen.

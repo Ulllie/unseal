@@ -1,13 +1,17 @@
 //! Core logic, no OS dependencies (everything platform-specific comes in through `unseal-platform` traits).
+//!
+//! The tests are in `unseal-phone/tests`: they run this logic with a simulated phone on the other end.
 pub mod approver;
 pub mod biometric;
 pub mod coordinator;
+mod phone_kind;
 pub mod storage;
 
 pub use approver::{Approval, ApproveError, Approver, ApproverKind, Availability, ResultStatus, UnlockRequest};
 pub use biometric::BiometricApprover;
-pub use coordinator::{short_account, Enrollment, NewOwner, PendingOffer, OfferReason, StatusKind, UnlockCoordinator, UnlockEvent};
-pub use storage::{Identity, PhoneKind, PhonePairing, Storage};
+pub use coordinator::{short_account, Enrollment, NewHolder, PendingOffer, OfferReason, StatusKind, UnlockCoordinator, UnlockEvent};
+pub use phone_kind::PhoneKind;
+pub use storage::{Identity, PhonePairing, Storage};
 
 /// Text from outside (phone name, browser name) as it may appear in a security question: one short line
 /// without invisible characters or the quotes Unseal puts around names. `None`: nothing is left.

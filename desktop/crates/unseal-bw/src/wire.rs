@@ -22,10 +22,6 @@ pub struct WireEnvelope {
     pub original_source: Option<Source>,
 }
 
-pub fn connected_json() -> String {
-    r#"{"command":"connected"}"#.to_string()
-}
-
 pub fn parse(json: &str) -> Result<WireEnvelope, serde_json::Error> {
     serde_json::from_str(json)
 }

@@ -5,7 +5,7 @@ import SwiftUI
 
 enum Method { case touchID, phone }
 
-/// The paired phone, if any; the raw values are shared with `src/welcome.rs`.
+/// The paired phone, if any; the raw values are shared with `src/ui/choose_method.rs`.
 enum PairedPhone: Int32 {
     case none = 0, iPhone = 1, android = 2, other = 3
 
@@ -26,7 +26,7 @@ enum PairedPhone: Int32 {
     var symbol: String { self == .android ? "touchid" : "faceid" }
 }
 
-/// What the user asked for; the raw values are shared with `src/welcome.rs`.
+/// What the user asked for; the raw values are shared with `src/ui/choose_method.rs`.
 enum Choice: Int32 { case close = 0, touchID = 1, pairedPhone = 2, pairPhone = 3 }
 
 // MARK: - timing
@@ -227,7 +227,7 @@ struct Scene: View {
 
 // MARK: - window contents
 
-final class WelcomeModel: ObservableObject {
+final class ChooseMethodModel: ObservableObject {
     @Published var selected: Method { didSet { if selected != oldValue { started = Date() } } }
     /// `unseal_platform::BiometricState`: 0 ready, 1 no sensor, 2 no fingerprints, 3 unavailable.
     @Published var sensor: Int32
@@ -302,8 +302,8 @@ private struct Card: View {
     }
 }
 
-struct Welcome: View {
-    @ObservedObject var model: WelcomeModel
+struct ChooseMethod: View {
+    @ObservedObject var model: ChooseMethodModel
     /// Fixed animation time, for rendering single frames.
     var frozen: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -357,10 +357,10 @@ struct Welcome: View {
 private func method(_ raw: Int32) -> Method? { raw == 1 ? .touchID : raw == 2 ? .phone : nil }
 
 /// Returns a retained NSView sized to fit. `current`: 0 nothing chosen, 1 Touch ID, 2 phone. `phone`: see `PairedPhone`.
-@_cdecl("unseal_welcome_view") @MainActor
-public func unseal_welcome_view(_ current: Int32, _ phone: Int32, _ sensor: @escaping @convention(c) () -> Int32, _ choose: @escaping @convention(c) (Int32) -> Void) -> UnsafeMutableRawPointer {
-    let model = WelcomeModel(current: method(current), phone: PairedPhone(rawValue: phone) ?? .other, readSensor: { sensor() }, choose: { choose($0.rawValue) })
-    let view = NSHostingView(rootView: Welcome(model: model))
+@_cdecl("unseal_choose_method_view") @MainActor
+public func unseal_choose_method_view(_ current: Int32, _ phone: Int32, _ sensor: @escaping @convention(c) () -> Int32, _ choose: @escaping @convention(c) (Int32) -> Void) -> UnsafeMutableRawPointer {
+    let model = ChooseMethodModel(current: method(current), phone: PairedPhone(rawValue: phone) ?? .other, readSensor: { sensor() }, choose: { choose($0.rawValue) })
+    let view = NSHostingView(rootView: ChooseMethod(model: model))
     view.frame.size = view.fittingSize
     return Unmanaged.passRetained(view).toOpaque()
 }

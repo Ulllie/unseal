@@ -62,7 +62,7 @@ pub enum OfferReason {
     /// Connected for Touch ID, but with other fingerprints than the present ones.
     FingerprintsChanged,
     /// Connected for another way to unlock (its name).
-    OtherOwner(String),
+    OtherHolder(String),
 }
 
 /// What the user is asked about a waiting account.
@@ -75,7 +75,7 @@ pub struct PendingOffer {
 
 /// The way to unlock the user wants to change to.
 #[derive(Clone)]
-pub enum NewOwner {
+pub enum NewHolder {
     TouchId,
     /// The phone that is already paired.
     PairedPhone,
@@ -119,7 +119,6 @@ struct State {
     /// Until then only this connection may ask.
     pause: Option<(i32, Instant)>,
     recent: VecDeque<Instant>,
-    last_unlock: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,9 +157,7 @@ impl Drop for Running<'_> {
             if st.active.as_ref().is_some_and(|a| a.rid == self.rid) {
                 st.active = None;
             }
-            if self.ok {
-                st.last_unlock = Some(now_unix());
-            } else if self.conn != LOCAL {
+            if !self.ok && self.conn != LOCAL {
                 st.pause = Some((self.conn, Instant::now() + PAUSE_AFTER_REFUSAL));
             }
         }
@@ -183,14 +180,6 @@ impl UnlockCoordinator {
         self.events.subscribe()
     }
 
-    pub fn last_unlock(&self) -> Option<u64> {
-        self.state.lock().unwrap().last_unlock
-    }
-
-    pub fn approver_availability(&self) -> Vec<(crate::ApproverKind, Availability)> {
-        self.approvers.iter().map(|a| (a.kind(), a.availability())).collect()
-    }
-
     /// Local decision for `GetBiometricsStatus`. No IO beyond one small file read.
     pub fn status(&self, user_id: &str) -> StatusKind {
         if self.approvers.is_empty() || self.approvers.iter().all(|a| matches!(a.availability(), Availability::Unsupported(_) | Availability::NotSetUp(_))) {
@@ -211,7 +200,7 @@ impl UnlockCoordinator {
     // ---- enrollment (passive shared-unlock sync) ----
 
     /// An open `user_key` arrived (passive Sync). Nothing is saved without a question: an account that is not
-    /// connected, or whose key or owner differs from the saved one, is offered to the user; everything
+    /// connected, or whose key or holder differs from the saved one, is offered to the user; everything
     /// else is dropped (and zeroized) right here.
     pub fn offer_key(&self, user_id: &str, key: Zeroizing<String>, browser: &str) -> Enrollment {
         self.propose(user_id, &key, browser).unwrap_or_else(|e| {
@@ -244,7 +233,7 @@ impl UnlockCoordinator {
             },
             Some(b) => match (&key_holder, &b.slots[0].recipient) {
                 (KeyHolder::TouchId { .. }, Recipient::LocalBio { .. }) => OfferReason::FingerprintsChanged,
-                _ => OfferReason::OtherOwner(slot_owner(&b.slots[0])),
+                _ => OfferReason::OtherHolder(slot_holder(&b.slots[0])),
             },
         };
         let blob = self.wrap_for(&key_holder, user_id, key)?;
@@ -277,7 +266,7 @@ impl UnlockCoordinator {
         match &offer.reason {
             OfferReason::New | OfferReason::KeyChanged => {}
             OfferReason::FingerprintsChanged => self.confirm_owner("let the present fingerprints unlock Bitwarden".into()).await?,
-            OfferReason::OtherOwner(old) => self.confirm_owner(format!("let {} unlock Bitwarden instead of {old}", self.holder_name(&offer.key_holder))).await?,
+            OfferReason::OtherHolder(old) => self.confirm_owner(format!("let {} unlock Bitwarden instead of {old}", self.holder_name(&offer.key_holder))).await?,
         }
         if self.key_holder()?.is_none_or(|h| h != offer.key_holder) {
             return Err("the way to unlock has changed".into());
@@ -359,11 +348,11 @@ impl UnlockCoordinator {
         Ok(out)
     }
 
-    fn holder_of(&self, new: &NewOwner) -> Result<KeyHolder, String> {
+    fn holder_of(&self, new: &NewHolder) -> Result<KeyHolder, String> {
         Ok(match new {
-            NewOwner::TouchId => KeyHolder::TouchId { m_bio_pub: self.storage.bio_ensure().map_err(|e| e.to_string())?.ok_or("Touch ID is not available right now")? },
-            NewOwner::PairedPhone => KeyHolder::of_phone(&self.storage.load_pairing().map_err(|e| e.to_string())?.ok_or("no phone paired")?),
-            NewOwner::Phone(p) => KeyHolder::of_phone(p),
+            NewHolder::TouchId => KeyHolder::TouchId { m_bio_pub: self.storage.bio_ensure().map_err(|e| e.to_string())?.ok_or("Touch ID is not available right now")? },
+            NewHolder::PairedPhone => KeyHolder::of_phone(&self.storage.load_pairing().map_err(|e| e.to_string())?.ok_or("no phone paired")?),
+            NewHolder::Phone(p) => KeyHolder::of_phone(p),
         })
     }
 
@@ -372,19 +361,19 @@ impl UnlockCoordinator {
         Ok(self.connected_blobs()?.into_iter().filter(|b| !b.slots.iter().any(|s| holder.holds(s))).collect())
     }
 
-    /// Will `change_owner` ask the present way to unlock (`true`) or the owner of this Mac (`false`)?
-    pub fn asks_present_holder(&self, new: &NewOwner) -> bool {
+    /// Will `change_holder` ask the present way to unlock (`true`) or the owner of this Mac (`false`)?
+    pub fn asks_present_holder(&self, new: &NewHolder) -> bool {
         self.holder_of(new).and_then(|h| self.held_by_others(&h)).is_ok_and(|b| !b.is_empty())
     }
 
     /// Change the way to unlock. Every connected key is opened by its present holder, who is told the new
     /// one by name, and is handed over at once. Without keys to hand over, the owner of this Mac confirms
     /// (Touch ID or login password). Nothing changes unless all of it succeeds.
-    pub async fn change_owner(&self, new: NewOwner) -> Result<(), String> {
+    pub async fn change_holder(&self, new: NewHolder) -> Result<(), String> {
         let _one = self.changing.try_lock().map_err(|_| "another change is still open")?;
         let holder = self.holder_of(&new)?;
         let name = match &new {
-            NewOwner::Phone(p) => p.label(),
+            NewHolder::Phone(p) => p.label(),
             _ => self.holder_name(&holder),
         };
         let moving = self.held_by_others(&holder)?;
@@ -407,14 +396,14 @@ impl UnlockCoordinator {
         }
         self.cancel_requests();
         match &new {
-            NewOwner::TouchId => self.storage.set_method(Some(ApproverKind::LocalBiometric)),
-            NewOwner::PairedPhone => {
+            NewHolder::TouchId => self.storage.set_method(Some(ApproverKind::LocalBiometric)),
+            NewHolder::PairedPhone => {
                 if !self.storage.load_pairing().ok().flatten().is_some_and(|p| KeyHolder::of_phone(&p) == holder) {
                     return Err("the phone has been disconnected meanwhile".into());
                 }
                 self.storage.set_method(Some(ApproverKind::Phone))
             }
-            NewOwner::Phone(p) => self.storage.save_pairing(p),
+            NewHolder::Phone(p) => self.storage.save_pairing(p),
         }
         .map_err(|e| e.to_string())?;
         for b in &moved {
@@ -539,7 +528,7 @@ impl UnlockCoordinator {
         match opened {
             Ok(key) => {
                 // re-wrap with a fresh ephemeral key: an intercepted share becomes useless.
-                // Always for the same holder; `change_owner` moves the key itself.
+                // Always for the same holder; `change_holder` moves the key itself.
                 if req.change_to.is_none() {
                     if let Err(e) = self.rewrap(blob, &slot, &key) {
                         tracing::warn!(error = %e, "re-wrap after unlock failed (old slot kept)");
@@ -594,7 +583,7 @@ pub fn short_account(user_id: &str) -> String {
     format!("account {}", user_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(8).collect::<String>())
 }
 
-fn slot_owner(s: &Slot) -> String {
+fn slot_holder(s: &Slot) -> String {
     match &s.recipient {
         Recipient::LocalBio { .. } => "Touch ID".into(),
         Recipient::Phone { .. } => "another phone".into(),

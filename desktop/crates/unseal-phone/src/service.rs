@@ -200,7 +200,7 @@ impl PhoneService {
     }
 
     async fn session(self: Arc<Self>, stream: TcpStream, stranger: net::Stranger) -> Result<(), String> {
-        let mut owner = self.storage.owner_changes(); // before reading, so no change is missed
+        let mut holder = self.storage.holder_changes(); // before reading, so no change is missed
         let Some(pairing) = self.storage.load_pairing().map_err(|e| e.to_string())? else {
             reject(stream, "unknown_phone").await;
             return Err("not paired".into());
@@ -222,7 +222,7 @@ impl PhoneService {
             }
             tokio::select! {
                 biased;
-                Ok(()) = owner.changed() => {}
+                Ok(()) = holder.changed() => {}
                 frame = tokio::time::timeout(IDLE_TIMEOUT, rx.recv()) => {
                     let frame = match frame { Err(_) => return Err("idle timeout".into()), Ok(None) => return Ok(()), Ok(Some(f)) => f };
                     if !self.storage.is_paired(&pairing) {

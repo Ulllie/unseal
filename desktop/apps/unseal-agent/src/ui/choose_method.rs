@@ -1,4 +1,4 @@
-//! The "how do you want to unlock?" view (SwiftUI, `swift/Welcome.swift`).
+//! The "how do you want to unlock?" view (SwiftUI, `swift/ChooseMethod.swift`).
 use std::{ffi::c_void, sync::OnceLock};
 
 use objc2::{rc::Retained, MainThreadMarker};
@@ -7,11 +7,11 @@ use unseal_core::{ApproverKind, PhoneKind};
 use unseal_platform::{BiometricKey, BiometricState};
 
 extern "C" {
-    fn unseal_welcome_view(current: i32, phone: i32, sensor: extern "C" fn() -> i32, choose: extern "C" fn(i32)) -> *mut c_void;
+    fn unseal_choose_method_view(current: i32, phone: i32, sensor: extern "C" fn() -> i32, choose: extern "C" fn(i32)) -> *mut c_void;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Choice {
+pub(super) enum Choice {
     Close,
     TouchId,
     PairedPhone,
@@ -30,7 +30,7 @@ extern "C" fn sensor() -> i32 {
 }
 
 extern "C" fn choose(raw: i32) {
-    super::ui::chosen(match raw {
+    super::flow::chosen(match raw {
         1 => Choice::TouchId,
         2 => Choice::PairedPhone,
         3 => Choice::PairPhone,
@@ -38,7 +38,7 @@ extern "C" fn choose(raw: i32) {
     });
 }
 
-pub fn view(storage: &unseal_core::Storage, _mtm: MainThreadMarker) -> Retained<NSView> {
+pub(super) fn view(storage: &unseal_core::Storage, _mtm: MainThreadMarker) -> Retained<NSView> {
     if let Some(b) = &storage.bio {
         let _ = SENSOR.set(b.clone());
     }
@@ -54,5 +54,5 @@ pub fn view(storage: &unseal_core::Storage, _mtm: MainThreadMarker) -> Retained<
         Some(PhoneKind::Other) => 3,
     };
     // SAFETY: called on the main thread; returns a +1 retained NSView.
-    unsafe { Retained::from_raw(unseal_welcome_view(current, phone, sensor, choose).cast()).expect("welcome view") }
+    unsafe { Retained::from_raw(unseal_choose_method_view(current, phone, sensor, choose).cast()).expect("choose method view") }
 }
