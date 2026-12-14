@@ -7,13 +7,13 @@ license.workspace = true
 build = "build.rs"
 
 [dependencies]
-unseal-platform = { path = "../unseal-platform" }
+unseal-platform.workspace = true
 security-framework = "3"
 core-foundation = "0.10"
-libc = "0.2"
-if-addrs = "0.13"
-zeroize = "1"
-p256 = { version = "0.13", features = ["ecdh"] }
-getrandom = "0.2"
-thiserror = "2"
-tracing = "0.1"
+libc.workspace = true
+if-addrs.workspace = true
+zeroize.workspace = true
+p256.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

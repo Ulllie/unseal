@@ -10,7 +10,10 @@ import UnsealProtoFFI
     let backend = UnsealProtoFFIBackend()
 
     static var vectors: [String: Any] {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("testvectors.json")
+        // The same file that the Rust and Kotlin tests read: <repository>/protocol/testvectors.json.
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<9 { root.deleteLastPathComponent() }
+        let url = root.appendingPathComponent("protocol/testvectors.json")
         return try! JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
     }
     func h(_ s: String) -> Data { Data(hex: s)! }

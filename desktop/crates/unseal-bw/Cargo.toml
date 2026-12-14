@@ -6,11 +6,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bitwarden-ipc = { git = "https://github.com/bitwarden/sdk-internal", rev = "3bc960095e35f0adfcfe4d24079a9cebe1b10481", features = ["test-support"] }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tracing = "0.1"
-async-trait = "0.1"
-thiserror = "2"
-zeroize = "1"
+bitwarden-ipc.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net", "io-util"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

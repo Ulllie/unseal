@@ -3,5 +3,5 @@
 .cxx/
 build/
 /local.properties
-# Built by scripts/build-native.sh
+# Built by mobile/scripts/build-native-android.sh
 /src/main/jniLibs/

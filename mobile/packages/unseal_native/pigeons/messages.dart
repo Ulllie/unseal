@@ -1,4 +1,4 @@
-// The whole border between Dart and the native code. Regenerate with scripts/gen-channels.sh.
+// The whole border between Dart and the native code. Regenerate with mobile/scripts/gen-channels.sh.
 //
 // No secrets cross it: Dart gets only what is shown on screen and sends back commands. Keys, the contents of the
 // QR code and the network stay on the native side, which also checks whether a command is allowed.

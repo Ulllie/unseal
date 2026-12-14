@@ -6,13 +6,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-unseal-proto = { path = "../unseal-proto" }
-p256 = { version = "0.13", features = ["ecdh"] }
-hkdf = "0.12"
-hmac = "0.12"
-sha2 = "0.10"
+unseal-proto.workspace = true
+p256.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+sha2.workspace = true
 aes-gcm = "0.10"
-ciborium = "0.2"
-zeroize = "1"
-thiserror = "2"
-getrandom = "0.2"
+ciborium.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+getrandom.workspace = true

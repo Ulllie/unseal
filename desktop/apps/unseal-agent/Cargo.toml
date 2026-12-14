@@ -11,20 +11,20 @@ default = []
 insecure-dev = []
 
 [dependencies]
-unseal-bw = { path = "../../crates/unseal-bw" }
-unseal-core = { path = "../../crates/unseal-core" }
-unseal-phone = { path = "../../crates/unseal-phone" }
-unseal-platform = { path = "../../crates/unseal-platform" }
-unseal-platform-macos = { path = "../../crates/unseal-platform-macos" }
-unseal-manifests = { path = "../../crates/unseal-manifests" }
-unseal-localipc = { path = "../../crates/unseal-localipc" }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
-serde_json = "1"
-async-trait = "0.1"
-tracing = "0.1"
+unseal-bw.workspace = true
+unseal-core.workspace = true
+unseal-phone.workspace = true
+unseal-platform.workspace = true
+unseal-platform-macos.workspace = true
+unseal-manifests.workspace = true
+unseal-localipc.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+serde_json.workspace = true
+async-trait.workspace = true
+tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-zeroize = "1"
-libc = "0.2"
+zeroize.workspace = true
+libc.workspace = true
 qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the Rust protocol core as UnsealProto.xcframework (iPhone, simulator and, for the tests, macOS).
-# Run it once after cloning and again whenever desktop/crates/unseal-proto changes.
+# Run it once after cloning and again whenever protocol/ changes.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/packages/unseal_native/ios/unseal_native/UnsealKit/Frameworks"

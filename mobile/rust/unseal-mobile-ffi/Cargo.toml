@@ -9,8 +9,8 @@ name = "unseal_mobile_ffi"
 crate-type = ["staticlib", "cdylib", "lib"]
 
 [dependencies]
-# The protocol belongs to the desktop app; this crate only exposes it to the phone.
-unseal-proto = { path = "../../../desktop/crates/unseal-proto", features = ["uniffi"] }
+# The protocol is shared with the Mac; this crate only exposes it to Swift and Kotlin.
+unseal-proto = { path = "../../../protocol", features = ["uniffi"] }
 uniffi = { version = "0.29", features = ["cli"] }
 
 [[bin]]

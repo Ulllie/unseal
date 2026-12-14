@@ -31,7 +31,7 @@ android {
             it.useJUnitPlatform()
             // The real Rust core, built for this computer by `cargo build --release` in mobile/rust.
             it.systemProperty("jna.library.path", file("../../../rust/target/release").path)
-            it.systemProperty("unseal.vectors", file("../../../../desktop/crates/unseal-proto/testvectors.json").path)
+            it.systemProperty("unseal.vectors", file("../../../../protocol/testvectors.json").path)
         }
     }
 }

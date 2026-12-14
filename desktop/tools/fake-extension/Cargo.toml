@@ -6,10 +6,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bitwarden-ipc = { git = "https://github.com/bitwarden/sdk-internal", rev = "3bc960095e35f0adfcfe4d24079a9cebe1b10481", features = ["test-support"] }
-unseal-bw = { path = "../../crates/unseal-bw" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process", "io-util"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-ciborium = "0.2"
-async-trait = "0.1"
+bitwarden-ipc.workspace = true
+unseal-bw.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros", "process", "io-util"] }
+serde.workspace = true
+serde_json.workspace = true
+ciborium.workspace = true
+async-trait.workspace = true

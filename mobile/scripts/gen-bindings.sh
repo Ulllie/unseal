@@ -1,6 +1,6 @@
 #!/bin/sh
 # Generates the Swift and Kotlin bindings of unseal-proto (UniFFI library mode). The result is in git.
-# Run it when the API of desktop/crates/unseal-proto changes, then run build-native.sh.
+# Run it when the API of protocol/ changes, then run build-native-ios.sh and build-native-android.sh.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT/rust"

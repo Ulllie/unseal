@@ -1,11 +1,49 @@
 [workspace]
 resolver = "2"
-members = ["crates/unseal-proto", "crates/unseal-bw", "crates/unseal-localipc", "crates/unseal-platform", "crates/unseal-crypto", "crates/unseal-core", "crates/unseal-phone", "crates/unseal-manifests", "crates/unseal-platform-macos", "apps/unseal-nm-host", "apps/unseal-agent", "tools/fake-extension", "tools/phone-sim"]
+# The shared protocol lives in ../protocol and is a member too, so `cargo test --workspace` covers it.
+members = [
+    "../protocol",
+    "apps/*",
+    "crates/*",
+    "tools/*",
+]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
+
+[workspace.dependencies]
+unseal-proto = { path = "../protocol" }
+unseal-bw = { path = "crates/unseal-bw" }
+unseal-core = { path = "crates/unseal-core" }
+unseal-crypto = { path = "crates/unseal-crypto" }
+unseal-localipc = { path = "crates/unseal-localipc" }
+unseal-manifests = { path = "crates/unseal-manifests" }
+unseal-phone = { path = "crates/unseal-phone" }
+unseal-platform = { path = "crates/unseal-platform" }
+unseal-platform-macos = { path = "crates/unseal-platform-macos" }
+phone-sim = { path = "tools/phone-sim" }
+
+# Bitwarden's own IPC library, pinned: the extension and Unseal must speak the same version.
+bitwarden-ipc = { git = "https://github.com/bitwarden/sdk-internal", rev = "3bc960095e35f0adfcfe4d24079a9cebe1b10481", features = ["test-support"] }
+
+async-trait = "0.1"
+ciborium = "0.2"
+getrandom = "0.2"
+hkdf = "0.12"
+hmac = "0.12"
+if-addrs = "0.13"
+libc = "0.2"
+p256 = { version = "0.13", features = ["ecdh"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = "1"
+tokio-util = { version = "0.7", default-features = false }
+tracing = "0.1"
+zeroize = "1"
 
 [profile.release]
 lto = true

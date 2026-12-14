@@ -6,19 +6,19 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-unseal-proto = { path = "../unseal-proto" }
-unseal-core = { path = "../unseal-core" }
-unseal-crypto = { path = "../unseal-crypto" }
-unseal-platform = { path = "../unseal-platform" }
-tokio = { version = "1", features = ["net", "io-util", "sync", "time", "rt", "macros"] }
-tokio-util = { version = "0.7", default-features = false }
-async-trait = "0.1"
-if-addrs = "0.13"
-zeroize = "1"
-tracing = "0.1"
-thiserror = "2"
+unseal-proto.workspace = true
+unseal-core.workspace = true
+unseal-crypto.workspace = true
+unseal-platform.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt", "macros"] }
+tokio-util.workspace = true
+async-trait.workspace = true
+if-addrs.workspace = true
+zeroize.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
-phone-sim = { path = "../../tools/phone-sim" }
-unseal-platform-macos = { path = "../unseal-platform-macos" }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+phone-sim.workspace = true
+unseal-platform-macos.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync"] }

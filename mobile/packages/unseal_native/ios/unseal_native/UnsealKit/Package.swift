@@ -2,7 +2,7 @@
 import PackageDescription
 
 // Everything the phone does without an interface. Its own package, so that the tests and the phone emulator run on
-// macOS without Flutter. The xcframework is built by mobile/scripts/build-native.sh and is not in git.
+// macOS without Flutter. The xcframework is built by mobile/scripts/build-native-ios.sh and is not in git.
 let package = Package(
     name: "UnsealKit",
     platforms: [.iOS(.v17), .macOS(.v14)],
@@ -16,6 +16,6 @@ let package = Package(
         .target(name: "UnsealFFIBackend", dependencies: ["UnsealKit", "UnsealProtoFFI"]),
         .target(name: "UnsealKit"),
         .executableTarget(name: "unseal-phone-cli", dependencies: ["UnsealKit", "UnsealFFIBackend"]),
-        .testTarget(name: "UnsealKitTests", dependencies: ["UnsealKit", "UnsealFFIBackend"], exclude: ["testvectors.json"]),
+        .testTarget(name: "UnsealKitTests", dependencies: ["UnsealKit", "UnsealFFIBackend"]),
     ]
 )
