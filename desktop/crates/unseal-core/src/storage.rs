@@ -62,6 +62,13 @@ struct PhoneFile {
     p_static_pub: String,
     p_unlock_pub: String,
     paired_at: u64,
+    /// `PhoneKind::as_str`. Missing in records made before there was an app for Android.
+    #[serde(default = "iphone")]
+    platform: String,
+}
+
+fn iphone() -> String {
+    PhoneKind::Iphone.as_str().into()
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -88,15 +95,67 @@ pub struct Identity {
     pub d_static_pub: Vec<u8>,
 }
 
+/// What the phone says it is, inside the encrypted channel. Only for the texts: nothing is decided by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneKind {
+    Iphone,
+    Android,
+    Other,
+}
+
+impl PhoneKind {
+    /// `platform` of `hello`.
+    pub fn from_platform(s: &str) -> Self {
+        match s {
+            "ios" => PhoneKind::Iphone,
+            "android" => PhoneKind::Android,
+            _ => PhoneKind::Other,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PhoneKind::Iphone => "ios",
+            PhoneKind::Android => "android",
+            PhoneKind::Other => "other",
+        }
+    }
+    /// "your iPhone", "your Android phone"
+    pub fn noun(self) -> &'static str {
+        match self {
+            PhoneKind::Iphone => "iPhone",
+            PhoneKind::Android => "Android phone",
+            PhoneKind::Other => "phone",
+        }
+    }
+    pub fn biometrics(self) -> &'static str {
+        match self {
+            PhoneKind::Iphone => "Face ID",
+            PhoneKind::Android => "a fingerprint",
+            PhoneKind::Other => "biometrics",
+        }
+    }
+    /// "iPhone “Anna's iPhone”"; the name comes from the phone.
+    pub fn label(self, name: &str) -> String {
+        format!("{} \u{201c}{name}\u{201d}", self.noun())
+    }
+}
+
 #[derive(Clone)]
 pub struct PhonePairing {
     pub phone_id: Vec<u8>,
     pub name: String,
+    pub kind: PhoneKind,
     pub p_static_pub: Vec<u8>,
     pub p_unlock_pub: Vec<u8>,
     pub psk_lt: Zeroizing<Vec<u8>>,
     pub k_disc: Zeroizing<Vec<u8>>,
     pub paired_at: u64,
+}
+
+impl PhonePairing {
+    pub fn label(&self) -> String {
+        self.kind.label(&self.name)
+    }
 }
 
 pub struct Storage {
@@ -348,6 +407,7 @@ impl Storage {
         Ok(Some(PhonePairing {
             phone_id: unhex(&f.phone_id).ok_or_else(bad)?,
             name: f.name,
+            kind: PhoneKind::from_platform(&f.platform),
             p_static_pub: unhex(&f.p_static_pub).ok_or_else(bad)?,
             p_unlock_pub: unhex(&f.p_unlock_pub).ok_or_else(bad)?,
             psk_lt: Zeroizing::new(unhex(&p.psk_lt).ok_or_else(bad)?),
@@ -363,7 +423,7 @@ impl Storage {
 
     /// Replaces the phone and chooses it as the way to unlock. Low level, like `set_method`.
     pub fn save_pairing(&self, p: &PhonePairing) -> Result<(), StorageError> {
-        let public = PhoneFile { phone_id: hex(&p.phone_id), name: p.name.clone(), p_static_pub: hex(&p.p_static_pub), p_unlock_pub: hex(&p.p_unlock_pub), paired_at: p.paired_at };
+        let public = PhoneFile { phone_id: hex(&p.phone_id), name: p.name.clone(), p_static_pub: hex(&p.p_static_pub), p_unlock_pub: hex(&p.p_unlock_pub), paired_at: p.paired_at, platform: p.kind.as_str().into() };
         let phone = PhoneRecord { public, psk_lt: Zeroizing::new(hex(&p.psk_lt)), k_disc: Zeroizing::new(hex(&p.k_disc)) };
         self.update_owner(|r| {
             *r = OwnerRecord { method: Some(ApproverKind::Phone.as_str().into()), phone: Some(phone) };

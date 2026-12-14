@@ -17,6 +17,11 @@ class Countdown {
   double get fraction => _ttlMs <= 0 ? 0 : ((_endMs - _clock.elapsedMilliseconds) / _ttlMs).clamp(0, 1);
 }
 
+extension Biometry on Snapshot {
+  /// A finger, not a face: the texts and the picture differ.
+  bool get byFinger => biometrySymbol == 'fingerprint';
+}
+
 /// Holds the last snapshot of the native state and passes commands on.
 class UnsealClient extends ChangeNotifier implements UnsealFlutterApi {
   UnsealClient._(this._host, this.ui, this._snapshot) {

@@ -50,6 +50,7 @@ class HeroView extends StatefulWidget {
     required this.requestCount,
     required this.failureCount,
     required this.pull,
+    this.byFinger = false,
   });
 
   final Phase phase;
@@ -57,6 +58,9 @@ class HeroView extends StatefulWidget {
   final int requestCount;
   final int failureCount;
   final ValueNotifier<Pull> pull;
+
+  /// A finger is asked for, not a face: the ring sends waves from a fingerprint instead of looking around.
+  final bool byFinger;
 
   static const size = 240.0;
 
@@ -123,6 +127,7 @@ double _heroOffset(Phase p) => switch (p) {
       Phase.authenticating || Phase.sending => -3,
       _ => 0,
     };
+bool _touch(HeroView w) => w.byFinger && w.phase == Phase.authenticating;
 bool _hasBadge(Phase p) => p == Phase.requested || p == Phase.authenticating || p == Phase.sending;
 
 class _HeroViewState extends State<HeroView> with TickerProviderStateMixin {
@@ -139,8 +144,9 @@ class _HeroViewState extends State<HeroView> with TickerProviderStateMixin {
   late final offset = _value(_heroOffset(widget.phase));
   late final halo = _layer(Phase.idle);
   late final ttl = _layer(Phase.requested);
-  late final ripple = _layer(Phase.requested);
-  late final orbit = _layer(Phase.authenticating);
+  late final ripple = _Layer(_value(widget.phase == Phase.requested || _touch(widget) ? 1 : 0));
+  late final orbit = _Layer(_value(widget.phase == Phase.authenticating && !widget.byFinger ? 1 : 0));
+  late final finger = _Layer(_value(_touch(widget) ? 1 : 0));
   late final pulse = _layer(Phase.authenticating);
   late final glow = _layer(Phase.success);
   late final badge = _Layer(_value(_hasBadge(widget.phase) ? 1 : 0));
@@ -182,7 +188,7 @@ class _HeroViewState extends State<HeroView> with TickerProviderStateMixin {
     for (final v in [scale, offset, shackle, _ringT, _arcT, _keyT, shake, breath, knock, _pullOut]) {
       v.value;
     }
-    for (final l in [halo, ttl, ripple, orbit, pulse, glow, badge]) {
+    for (final l in [halo, ttl, ripple, orbit, finger, pulse, glow, badge]) {
       l.opacity.value;
     }
   }
@@ -218,8 +224,10 @@ class _HeroViewState extends State<HeroView> with TickerProviderStateMixin {
     final now = clock.value;
     halo.show(phase == Phase.idle, now);
     ttl.show(phase == Phase.requested, now);
-    ripple.show(phase == Phase.requested, now);
-    orbit.show(phase == Phase.authenticating, now);
+    final touch = _touch(widget);
+    ripple.show(phase == Phase.requested || touch, now);
+    finger.show(touch, now);
+    orbit.show(phase == Phase.authenticating && !touch, now);
     pulse.show(phase == Phase.authenticating, now);
     glow.show(phase == Phase.success, now);
     if (_hasBadge(phase) && badge.opacity.target == 0) badge.startedAt = now;
@@ -271,7 +279,8 @@ class _HeroViewState extends State<HeroView> with TickerProviderStateMixin {
           child: CustomPaint(
             size: const Size.square(HeroView.size),
             painter: _HeroPainter(this, Listenable.merge([_repaint, widget.pull]),
-                Symbols.find('shield.lefthalf.filled', 17, SymbolWeight.semibold)),
+                Symbols.find('shield.lefthalf.filled', 17, SymbolWeight.semibold),
+                Symbols.find('fingerprint', 17, SymbolWeight.semibold)),
           ),
         ),
       );
@@ -291,10 +300,11 @@ class _Time extends Simulation {
 }
 
 class _HeroPainter extends CustomPainter {
-  _HeroPainter(this.s, Listenable repaint, this.shield) : super(repaint: repaint);
+  _HeroPainter(this.s, Listenable repaint, this.shield, this.fingerprint) : super(repaint: repaint);
 
   final _HeroViewState s;
   final SymbolPicture? shield;
+  final SymbolPicture? fingerprint;
 
   static const _radius = 100.0;
 
@@ -470,7 +480,9 @@ class _HeroPainter extends CustomPainter {
     }
     canvas.drawCircle(Offset.zero, 18, Paint()..color = Palette.blue);
     canvas.drawCircle(Offset.zero, 18, _stroke(Palette.screen, 3));
-    shield?.paint(canvas, Offset.zero, Palette.white);
+    final finger = s.finger.opacity.value.clamp(0.0, 1.0);
+    if (finger < 1) shield?.paint(canvas, Offset.zero, Palette.white.withValues(alpha: 1 - finger));
+    if (finger > 0) fingerprint?.paint(canvas, Offset.zero, Palette.white.withValues(alpha: finger), scale: 0.8 + 0.2 * finger);
     if (opacity < 1) canvas.restore();
     canvas.restore();
   }

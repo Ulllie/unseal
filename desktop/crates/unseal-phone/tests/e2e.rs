@@ -379,6 +379,20 @@ async fn switching_between_phone_and_touch_id() {
     assert!(storage.vault_list().is_empty());
 }
 
+/// The question names the kind of the phone as well, and the kind is remembered.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_android_phone_is_not_called_iphone() {
+    let (storage, _touch, coord, svc, owner, _d) = touch_setup_with(true);
+    let mut phone = SimPhone::new("Pixel");
+    phone.platform = "android".into();
+    let (r, events) = pair(&svc, &coord, &mut phone).await;
+    r.unwrap();
+    let label = "Android phone \u{201c}Pixel\u{201d}";
+    assert!(events.iter().any(|e| matches!(e, PairingEvent::Approving { phone, .. } if phone == label)), "{events:?}");
+    assert!(owner.asked().iter().any(|q| q.contains(label)));
+    assert_eq!(storage.load_pairing().unwrap().unwrap().label(), label);
+}
+
 /// Whoever manages to change the record of the chosen way still does not get the key.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_never_moves_silently() {
@@ -390,7 +404,7 @@ async fn a_key_never_moves_silently() {
     coord.accept_offer("user-1").await.unwrap();
 
     let evil = SimPhone::new("Evil");
-    let p = unseal_core::PhonePairing { phone_id: vec![1; 16], name: "Evil".into(), p_static_pub: vec![2; 32], p_unlock_pub: evil.p_unlock_pub(), psk_lt: vec![3; 32].into(), k_disc: vec![4; 32].into(), paired_at: 1 };
+    let p = unseal_core::PhonePairing { phone_id: vec![1; 16], name: "Evil".into(), kind: unseal_core::PhoneKind::Iphone, p_static_pub: vec![2; 32], p_unlock_pub: evil.p_unlock_pub(), psk_lt: vec![3; 32].into(), k_disc: vec![4; 32].into(), paired_at: 1 };
     storage.save_pairing(&p).unwrap();
     coord.unlock(1, "user-1", "B", "me").await.expect("the old way still opens it");
     assert_eq!(kinds(&storage, "user-1"), ["local_bio"], "an unlock does not hand the key over");

@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart';
 
 abstract final class Palette {
   static const screen = Color(0xFF050506);
@@ -26,14 +27,26 @@ double _tracking(double size) => switch (size) {
       _ => 0,
     };
 
+bool get _android => defaultTargetPlatform == TargetPlatform.android;
+
+/// San Francisco on iOS, Roboto on Android.
 TextStyle systemFont(double size, {FontWeight weight = FontWeight.w400, Color color = Palette.white, double tracking = 0}) => TextStyle(
       inherit: false,
-      fontFamily: size < 20 ? 'CupertinoSystemText' : 'CupertinoSystemDisplay',
+      fontFamily: _android ? 'Roboto' : (size < 20 ? 'CupertinoSystemText' : 'CupertinoSystemDisplay'),
       fontSize: size,
       fontWeight: weight,
       color: color,
-      letterSpacing: _tracking(size) + tracking,
+      letterSpacing: (_android ? 0 : _tracking(size)) + tracking,
       textBaseline: TextBaseline.alphabetic,
+    );
+
+TextStyle codeFont(double size) => TextStyle(
+      inherit: false,
+      fontFamily: _android ? 'monospace' : '.AppleSystemUIFontMonospaced',
+      fontFamilyFallback: const ['Menlo'],
+      fontSize: size,
+      fontWeight: FontWeight.w700,
+      color: Palette.white,
     );
 
 bool reduceMotion(BuildContext context) =>

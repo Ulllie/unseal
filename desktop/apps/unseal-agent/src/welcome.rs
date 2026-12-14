@@ -3,11 +3,11 @@ use std::{ffi::c_void, sync::OnceLock};
 
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_app_kit::NSView;
-use unseal_core::ApproverKind;
+use unseal_core::{ApproverKind, PhoneKind};
 use unseal_platform::{BiometricKey, BiometricState};
 
 extern "C" {
-    fn unseal_welcome_view(current: i32, phone_paired: bool, sensor: extern "C" fn() -> i32, choose: extern "C" fn(i32)) -> *mut c_void;
+    fn unseal_welcome_view(current: i32, phone: i32, sensor: extern "C" fn() -> i32, choose: extern "C" fn(i32)) -> *mut c_void;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,7 +47,12 @@ pub fn view(storage: &unseal_core::Storage, _mtm: MainThreadMarker) -> Retained<
         Some(ApproverKind::LocalBiometric) => 1,
         Some(ApproverKind::Phone) => 2,
     };
-    let paired = matches!(storage.load_pairing(), Ok(Some(_)));
+    let phone = match storage.load_pairing().ok().flatten().map(|p| p.kind) {
+        None => 0,
+        Some(PhoneKind::Iphone) => 1,
+        Some(PhoneKind::Android) => 2,
+        Some(PhoneKind::Other) => 3,
+    };
     // SAFETY: called on the main thread; returns a +1 retained NSView.
-    unsafe { Retained::from_raw(unseal_welcome_view(current, paired, sensor, choose).cast()).expect("welcome view") }
+    unsafe { Retained::from_raw(unseal_welcome_view(current, phone, sensor, choose).cast()).expect("welcome view") }
 }

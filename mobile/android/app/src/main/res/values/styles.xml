@@ -1,0 +1,11 @@
+<resources>
+    <!-- The app is always dark. The window has the colour of the main screen until Flutter draws it. -->
+    <style name="NormalTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/launch_background</item>
+        <!-- Otherwise the system lights up the whole screen when a keyboard is used: for it the app is one view. -->
+        <item name="android:defaultFocusHighlightEnabled">false</item>
+    </style>
+    <style name="LaunchTheme" parent="NormalTheme">
+        <item name="android:windowSplashScreenBackground">#050506</item>
+    </style>
+</resources>

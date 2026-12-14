@@ -13,6 +13,7 @@ Snapshot snapshot(
   ConfirmStyle style = ConfirmStyle.swipe,
   PairInfo? pairing,
   String status = '',
+  bool finger = false,
 }) =>
     Snapshot(
       macs: [
@@ -40,8 +41,8 @@ Snapshot snapshot(
       requestCount: requests,
       pairing: pairing ?? PairInfo(phase: PairPhase.idle, noteIsSerious: false),
       confirmStyle: style,
-      biometryName: 'Touch ID',
-      biometrySymbol: 'touchid',
+      biometryName: finger ? 'Отпечаток пальца' : 'Touch ID',
+      biometrySymbol: finger ? 'fingerprint' : 'touchid',
     );
 
 /// Records the commands that the interface sends.

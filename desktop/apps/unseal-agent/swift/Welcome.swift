@@ -5,6 +5,27 @@ import SwiftUI
 
 enum Method { case touchID, phone }
 
+/// The paired phone, if any; the raw values are shared with `src/welcome.rs`.
+enum PairedPhone: Int32 {
+    case none = 0, iPhone = 1, android = 2, other = 3
+
+    var noun: String {
+        switch self {
+        case .iPhone: return "iPhone"
+        case .android: return "Android phone"
+        case .none, .other: return "phone"
+        }
+    }
+    var biometrics: String {
+        switch self {
+        case .iPhone: return "Face ID"
+        case .android: return "fingerprint"
+        case .none, .other: return "biometrics"
+        }
+    }
+    var symbol: String { self == .android ? "touchid" : "faceid" }
+}
+
 /// What the user asked for; the raw values are shared with `src/welcome.rs`.
 enum Choice: Int32 { case close = 0, touchID = 1, pairedPhone = 2, pairPhone = 3 }
 
@@ -135,6 +156,8 @@ private struct Phone: View {
     var fill: Double
     var done: Double
 
+    var symbol: String
+
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(white: 0.07))
@@ -144,10 +167,10 @@ private struct Phone: View {
             ZStack {
                 Image(systemName: "lock.fill").font(.system(size: 27, weight: .medium)).foregroundStyle(.white.opacity(0.35 + 0.65 * request))
                     .scaleEffect(0.9 + 0.1 * request).opacity(1 - face)
-                Confirmed(symbol: "faceid", size: 42, fill: fill, done: done).opacity(face).scaleEffect(0.85 + 0.15 * face)
+                Confirmed(symbol: symbol, size: 42, fill: fill, done: done).opacity(face).scaleEffect(0.85 + 0.15 * face)
             }
             .offset(y: -18)
-            // the same slider as in the iPhone app
+            // the same slider as in the phone app
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.1))
                 Capsule().fill(accent.opacity(0.55)).frame(width: 22 + 50 * swipe)
@@ -167,6 +190,7 @@ private struct Phone: View {
 struct Scene: View {
     static let size = CGSize(width: 472, height: 224)
     var method: Method
+    var phone: PairedPhone
     var time: Double
 
     static func length(_ m: Method) -> Double { m == .touchID ? 4.6 : 5.8 }
@@ -189,7 +213,7 @@ struct Scene: View {
                 Vault(open: open, lockPop: bump(t, 0.35) + bump(t, 3.2)).position(x: 160, y: 112)
                 Signal(progress: ramp(t, 0.45, 1.0), from: CGPoint(x: 252, y: 92), to: CGPoint(x: 336, y: 92))
                 Signal(progress: ramp(t, 2.9, 3.4), from: CGPoint(x: 336, y: 92), to: CGPoint(x: 252, y: 92))
-                Phone(request: ramp(t, 0.85, 1.2), swipe: ramp(t, 1.35, 1.95), face: ramp(t, 1.95, 2.15), fill: ramp(t, 2.1, 2.6), done: pop(t, 2.65))
+                Phone(request: ramp(t, 0.85, 1.2), swipe: ramp(t, 1.35, 1.95), face: ramp(t, 1.95, 2.15), fill: ramp(t, 2.1, 2.6), done: pop(t, 2.65), symbol: phone.symbol)
                     .position(x: 376, y: 112)
             }
         }
@@ -209,12 +233,12 @@ final class WelcomeModel: ObservableObject {
     @Published var sensor: Int32
     @Published var started = Date()
     let current: Method?
-    let phonePaired: Bool
+    let phone: PairedPhone
     private let readSensor: () -> Int32
     let choose: (Choice) -> Void
 
-    init(current: Method?, phonePaired: Bool, readSensor: @escaping () -> Int32, choose: @escaping (Choice) -> Void) {
-        self.current = current; self.phonePaired = phonePaired; self.readSensor = readSensor; self.choose = choose
+    init(current: Method?, phone: PairedPhone, readSensor: @escaping () -> Int32, choose: @escaping (Choice) -> Void) {
+        self.current = current; self.phone = phone; self.readSensor = readSensor; self.choose = choose
         let s = readSensor()
         sensor = s
         selected = current ?? (s == 0 ? .touchID : .phone)
@@ -230,18 +254,18 @@ final class WelcomeModel: ObservableObject {
         switch selected {
         case .touchID where current == .touchID: return ("Done", .close, true)
         case .touchID: return ("Use Touch ID", .touchID, sensor == 0)
-        case .phone where current == .phone: return ("Pair another iPhone", .pairPhone, true)
-        case .phone: return ("Use iPhone", phonePaired ? .pairedPhone : .pairPhone, true)
+        case .phone where current == .phone: return ("Pair another phone", .pairPhone, true)
+        case .phone: return ("Use \(phone.noun)", phone == .none ? .pairPhone : .pairedPhone, true)
         }
     }
 
     var note: String {
         guard selected == .touchID else {
-            return current == .phone ? "Pairing another iPhone disconnects the current one." : "You need Unseal on your iPhone, on the same Wi\u{2011}Fi as this Mac."
+            return current == .phone ? "Pairing another phone disconnects the current one." : "You need Unseal on your phone, on the same Wi\u{2011}Fi as this Mac."
         }
         switch sensor {
-        case 0: return "Nothing else is needed. You can switch to your iPhone later in the Unseal menu."
-        case 1: return "No Touch ID here right now. Connect a Magic Keyboard with Touch ID, or use your iPhone."
+        case 0: return "Nothing else is needed. You can switch to your phone later in the Unseal menu."
+        case 1: return "No Touch ID here right now. Connect a Magic Keyboard with Touch ID, or use your phone."
         case 2: return "Add a fingerprint in System Settings \u{2192} Touch ID & Password first."
         default: return "Touch ID is unavailable right now. Open the lid or unlock the Mac with your password, then try again."
         }
@@ -291,7 +315,7 @@ struct Welcome: View {
             stage.padding(.top, 16)
             HStack(spacing: 12) {
                 Card(symbol: "touchid", title: "Touch ID", detail: "Touch your keyboard", selected: model.selected == .touchID, current: model.current == .touchID) { select(.touchID) }
-                Card(symbol: "iphone", title: "iPhone", detail: "Swipe and Face ID", selected: model.selected == .phone, current: model.current == .phone) { select(.phone) }
+                Card(symbol: "iphone", title: model.phone == .none ? "Phone" : model.phone.noun, detail: "Swipe and \(model.phone.biometrics)", selected: model.selected == .phone, current: model.current == .phone) { select(.phone) }
             }
             .padding(.top, 16)
             Text(model.note).font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -314,12 +338,12 @@ struct Welcome: View {
     private var stage: some View {
         Group {
             if let frozen {
-                Scene(method: model.selected, time: frozen)
+                Scene(method: model.selected, phone: model.phone, time: frozen)
             } else if reduceMotion {
-                Scene(method: model.selected, time: Scene.still(model.selected))
+                Scene(method: model.selected, phone: model.phone, time: Scene.still(model.selected))
             } else {
                 TimelineView(.animation) { context in
-                    Scene(method: model.selected, time: max(0, context.date.timeIntervalSince(model.started)).truncatingRemainder(dividingBy: Scene.length(model.selected)))
+                    Scene(method: model.selected, phone: model.phone, time: max(0, context.date.timeIntervalSince(model.started)).truncatingRemainder(dividingBy: Scene.length(model.selected)))
                 }
             }
         }
@@ -332,10 +356,10 @@ struct Welcome: View {
 
 private func method(_ raw: Int32) -> Method? { raw == 1 ? .touchID : raw == 2 ? .phone : nil }
 
-/// Returns a retained NSView sized to fit. `current`: 0 nothing chosen, 1 Touch ID, 2 iPhone.
+/// Returns a retained NSView sized to fit. `current`: 0 nothing chosen, 1 Touch ID, 2 phone. `phone`: see `PairedPhone`.
 @_cdecl("unseal_welcome_view") @MainActor
-public func unseal_welcome_view(_ current: Int32, _ phonePaired: Bool, _ sensor: @escaping @convention(c) () -> Int32, _ choose: @escaping @convention(c) (Int32) -> Void) -> UnsafeMutableRawPointer {
-    let model = WelcomeModel(current: method(current), phonePaired: phonePaired, readSensor: { sensor() }, choose: { choose($0.rawValue) })
+public func unseal_welcome_view(_ current: Int32, _ phone: Int32, _ sensor: @escaping @convention(c) () -> Int32, _ choose: @escaping @convention(c) (Int32) -> Void) -> UnsafeMutableRawPointer {
+    let model = WelcomeModel(current: method(current), phone: PairedPhone(rawValue: phone) ?? .other, readSensor: { sensor() }, choose: { choose($0.rawValue) })
     let view = NSHostingView(rootView: Welcome(model: model))
     view.frame.size = view.fittingSize
     return Unmanaged.passRetained(view).toOpaque()

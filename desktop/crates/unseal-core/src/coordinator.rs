@@ -342,7 +342,7 @@ impl UnlockCoordinator {
     fn holder_name(&self, h: &KeyHolder) -> String {
         match h {
             KeyHolder::TouchId { .. } => "Touch ID".into(),
-            KeyHolder::Phone { .. } => self.storage.load_pairing().ok().flatten().map(|p| phone_label(&p.name)).unwrap_or_else(|| "the phone".into()),
+            KeyHolder::Phone { .. } => self.storage.load_pairing().ok().flatten().map(|p| p.label()).unwrap_or_else(|| "the phone".into()),
         }
     }
 
@@ -384,7 +384,7 @@ impl UnlockCoordinator {
         let _one = self.changing.try_lock().map_err(|_| "another change is still open")?;
         let holder = self.holder_of(&new)?;
         let name = match &new {
-            NewOwner::Phone(p) => phone_label(&p.name),
+            NewOwner::Phone(p) => p.label(),
             _ => self.holder_name(&holder),
         };
         let moving = self.held_by_others(&holder)?;
@@ -589,11 +589,6 @@ impl UnlockCoordinator {
     }
 }
 
-/// "iPhone “Anna's iPhone”"; the name comes from the phone.
-fn phone_label(name: &str) -> String {
-    format!("iPhone \u{201c}{name}\u{201d}")
-}
-
 /// The protocol carries no email, only the account id.
 pub fn short_account(user_id: &str) -> String {
     format!("account {}", user_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(8).collect::<String>())
@@ -602,7 +597,7 @@ pub fn short_account(user_id: &str) -> String {
 fn slot_owner(s: &Slot) -> String {
     match &s.recipient {
         Recipient::LocalBio { .. } => "Touch ID".into(),
-        Recipient::Phone { .. } => "another iPhone".into(),
+        Recipient::Phone { .. } => "another phone".into(),
         Recipient::Other(_) => "another way to unlock".into(),
     }
 }

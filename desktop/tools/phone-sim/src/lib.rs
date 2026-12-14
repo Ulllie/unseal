@@ -14,10 +14,16 @@ pub struct DesktopRec {
     pub k_disc: String,
 }
 
+fn ios() -> String {
+    "ios".into()
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SimPhone {
     pub phone_id: String,
     pub name: String,
+    #[serde(default = "ios")]
+    pub platform: String,
     pub p_static_priv: String,
     pub p_unlock_priv: String, // SOFTWARE KEY: dev only
     pub desktops: HashMap<String, DesktopRec>, // desktop_id hex -> rec
@@ -27,7 +33,7 @@ impl SimPhone {
     pub fn new(name: &str) -> Self {
         let kp = unseal_proto::generate_static_keypair();
         let sk = SecretKey::random(&mut rand_core::OsRng);
-        Self { phone_id: hex::encode(unseal_proto::random_bytes(16)), name: name.into(), p_static_priv: hex::encode(kp.private_key), p_unlock_priv: hex::encode(sk.to_bytes()), desktops: HashMap::new() }
+        Self { phone_id: hex::encode(unseal_proto::random_bytes(16)), name: name.into(), platform: ios(), p_static_priv: hex::encode(kp.private_key), p_unlock_priv: hex::encode(sk.to_bytes()), desktops: HashMap::new() }
     }
     pub fn load_or_create(path: &Path, name: &str) -> Self {
         match std::fs::read(path) {
@@ -111,7 +117,7 @@ impl SimPhone {
         let noise = NoiseSession::new_initiator(NoiseMode::Pair, hex::decode(&self.p_static_priv).unwrap(), q.d_static_pub.clone(), q.psk_qr.clone()).map_err(|e| e.to_string())?;
         let dec = FrameDecoder::new();
         handshake(&mut s, &noise, &dec).await?;
-        send_msg(&mut s, &noise, Message::Hello { proto: 1, app: "phone-sim".into(), platform: "ios".into() }).await?;
+        send_msg(&mut s, &noise, Message::Hello { proto: 1, app: "phone-sim".into(), platform: self.platform.clone() }).await?;
         match recv_msg(&mut s, &noise, &dec).await? {
             Message::HelloAck { .. } => {}
             m => return Err(format!("unexpected {m:?}")),
@@ -142,7 +148,7 @@ impl SimPhone {
         let noise = NoiseSession::new_initiator(NoiseMode::Session, hex::decode(&self.p_static_priv).unwrap(), hex::decode(&d.d_static_pub).unwrap(), hex::decode(&d.psk_lt).unwrap()).map_err(|e| e.to_string())?;
         let dec = FrameDecoder::new();
         handshake(&mut s, &noise, &dec).await?;
-        send_msg(&mut s, &noise, Message::Hello { proto: 1, app: "phone-sim".into(), platform: "ios".into() }).await?;
+        send_msg(&mut s, &noise, Message::Hello { proto: 1, app: "phone-sim".into(), platform: self.platform.clone() }).await?;
         match recv_msg(&mut s, &noise, &dec).await? {
             Message::HelloAck { .. } => {}
             m => return Err(format!("unexpected {m:?}")),
@@ -191,7 +197,7 @@ impl SimPhone {
         let noise = NoiseSession::new_initiator(NoiseMode::Session, hex::decode(&self.p_static_priv).unwrap(), hex::decode(&d.d_static_pub).unwrap(), hex::decode(&d.psk_lt).unwrap()).map_err(|e| e.to_string())?;
         let dec = FrameDecoder::new();
         handshake(&mut s, &noise, &dec).await?;
-        send_msg(&mut s, &noise, Message::Hello { proto: 1, app: "phone-sim".into(), platform: "ios".into() }).await?;
+        send_msg(&mut s, &noise, Message::Hello { proto: 1, app: "phone-sim".into(), platform: self.platform.clone() }).await?;
         recv_msg(&mut s, &noise, &dec).await?;
         Ok(Held { s, noise, dec })
     }

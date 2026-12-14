@@ -1,5 +1,6 @@
 // Pictures of every state, to be laid next to pictures of the SwiftUI app. Not a test of its own:
-// flutter test test/reference_shots.dart --update-goldens
+// SHOTS_OUT=… SHOTS_SYMBOLS=… flutter test test/reference_shots.dart --update-goldens
+// With SHOTS_ANDROID=1 the screens are the ones of Android.
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,7 +13,8 @@ import 'package:unseal/sheets/parts.dart';
 import 'package:unseal/strings.dart';
 import 'package:unseal_native/unseal_native.dart';
 
-import 'support/fakes.dart';
+import 'support/fakes.dart' hide snapshot;
+import 'support/fakes.dart' as fakes show snapshot;
 
 /// Symbols drawn beforehand into SHOTS_SYMBOLS as "name size weight.png" with sizes in symbols.json.
 class _DrawnUi extends FakeUi {
@@ -34,13 +36,16 @@ class _DrawnUi extends FakeUi {
 void main() {
   final out = Platform.environment['SHOTS_OUT'], symbols = Platform.environment['SHOTS_SYMBOLS'];
   if (out == null || symbols == null) return;
+  final android = Platform.environment['SHOTS_ANDROID'] != null;
+  final variant = TargetPlatformVariant.only(android ? TargetPlatform.android : TargetPlatform.iOS);
+  Snapshot snapshot(Phase phase, {bool online = true, PairInfo? pairing}) => fakes.snapshot(phase, online: online, pairing: pairing, finger: android);
 
   Future<UnsealClient> open(WidgetTester tester, Snapshot s) async {
     tester.view.physicalSize = const Size(402, 778) * 3;
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
     final client = await UnsealClient.start(host: FakeHost(s), ui: _DrawnUi(symbols));
-    await tester.runAsync(() => Symbols.load(client.ui, [...homeSymbols('touchid'), ...sheetSymbols]));
+    await tester.runAsync(() => Symbols.load(client.ui, [...homeSymbols(android ? 'fingerprint' : 'touchid'), ...sheetSymbols]));
     await tester.pumpWidget(UnsealApp(client: client));
     await tester.pump();
     return client;
@@ -52,7 +57,7 @@ void main() {
     testWidgets(phase.name, (tester) async {
       await open(tester, snapshot(phase, online: phase != Phase.idle));
       await shot(phase.name);
-    });
+    }, variant: variant);
   }
 
   testWidgets('swipe', (tester) async {
@@ -63,7 +68,7 @@ void main() {
       await tester.pump();
       await shot('swipe$p');
     }
-  });
+  }, variant: variant);
 
   testWidgets('sheets', (tester) async {
     // The camera is a native view; here it stays empty.
@@ -97,5 +102,5 @@ void main() {
             noteIsSerious: false)));
     await settle();
     await shot('codes');
-  });
+  }, variant: variant);
 }

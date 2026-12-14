@@ -9,7 +9,7 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
-use unseal_core::{hex, now_unix, NewOwner, PhonePairing, UnlockCoordinator};
+use unseal_core::{hex, now_unix, NewOwner, PhoneKind, PhonePairing, UnlockCoordinator};
 use unseal_proto::{Message, NoiseMode, NoiseSession, QrPayload};
 use zeroize::Zeroizing;
 
@@ -25,8 +25,8 @@ pub enum PairingEvent {
     /// Both sides show this code; the user compares and confirms on both devices.
     SasReady { sas: String, phone_name: String },
     /// Both sides confirmed the code; now the change itself has to be approved.
-    /// `on_mac`: by the owner of this Mac, otherwise by the present way to unlock.
-    Approving { phone_name: String, on_mac: bool },
+    /// `phone`: with its kind, see `PhoneKind::label`. `on_mac`: by the owner of this Mac, otherwise by the present way to unlock.
+    Approving { phone: String, on_mac: bool },
     Paired { phone_name: String },
     Failed(String),
     Expired,
@@ -86,8 +86,8 @@ pub struct PairingSession {
     pub control: PairingControl,
 }
 
-fn clean_name(raw: &str) -> String {
-    unseal_core::clean_text(raw, 40).unwrap_or_else(|| "iPhone".into())
+fn clean_name(raw: &str, kind: PhoneKind) -> String {
+    unseal_core::clean_text(raw, 40).unwrap_or_else(|| kind.noun().into())
 }
 
 impl PhoneService {
@@ -186,13 +186,13 @@ impl PhoneService {
 
         // hello -> hello_ack -> pair_req, without the user and therefore at once
         let soon = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
-        match recv(&mut rx, &noise, soon).await? {
-            Message::Hello { proto: 1, .. } => {}
+        let kind = match recv(&mut rx, &noise, soon).await? {
+            Message::Hello { proto: 1, platform, .. } => PhoneKind::from_platform(&platform),
             _ => return Err("expected hello".into()),
-        }
+        };
         net::write_frame(&mut wr, send(Message::HelloAck { proto: 1, app: self.app_version().into(), name: ident.name.clone() })?).await.map_err(|e| e.to_string())?;
         let (phone_id, phone_name, p_unlock) = match recv(&mut rx, &noise, soon).await? {
-            Message::PairReq { phone_id, name, p_unlock } => (phone_id, clean_name(&name), p_unlock),
+            Message::PairReq { phone_id, name, p_unlock } => (phone_id, clean_name(&name, kind), p_unlock),
             _ => return Err("expected pair_req".into()),
         };
         unseal_crypto::validate_pub(&p_unlock).map_err(|e| e.to_string())?;
@@ -224,8 +224,8 @@ impl PhoneService {
 
         let psk_lt = unseal_proto::random_bytes(32);
         let k_disc = unseal_proto::random_bytes(32);
-        let pairing = PhonePairing { phone_id: phone_id.clone(), name: phone_name.clone(), p_static_pub: p_static, p_unlock_pub: p_unlock, psk_lt: Zeroizing::new(psk_lt.clone()), k_disc: Zeroizing::new(k_disc.clone()), paired_at: now_unix() };
-        let _ = ev.send(PairingEvent::Approving { phone_name: phone_name.clone(), on_mac: gate.asks_on_mac(&pairing) }).await;
+        let pairing = PhonePairing { phone_id: phone_id.clone(), name: phone_name.clone(), kind, p_static_pub: p_static, p_unlock_pub: p_unlock, psk_lt: Zeroizing::new(psk_lt.clone()), k_disc: Zeroizing::new(k_disc.clone()), paired_at: now_unix() };
+        let _ = ev.send(PairingEvent::Approving { phone: pairing.label(), on_mac: gate.asks_on_mac(&pairing) }).await;
         // The phone has nothing more to say: any message, or a closed connection, ends the attempt.
         let refused = tokio::select! {
             r = gate.adopt(pairing) => r.err(),
@@ -246,11 +246,14 @@ impl PhoneService {
 
 #[cfg(test)]
 mod tests {
+    use unseal_core::PhoneKind;
+
     #[test]
     fn names_are_one_clean_line() {
-        assert_eq!(super::clean_name("Anna\u{2019}s iPhone"), "Anna\u{2019}s iPhone");
-        assert_eq!(super::clean_name("a\n\u{202e}b\u{201d}"), "ab");
-        assert_eq!(super::clean_name(" \u{200b}\n"), "iPhone");
-        assert_eq!(super::clean_name(&"x".repeat(500)).len(), 40);
+        assert_eq!(super::clean_name("Anna\u{2019}s iPhone", PhoneKind::Iphone), "Anna\u{2019}s iPhone");
+        assert_eq!(super::clean_name("a\n\u{202e}b\u{201d}", PhoneKind::Iphone), "ab");
+        assert_eq!(super::clean_name(" \u{200b}\n", PhoneKind::Iphone), "iPhone");
+        assert_eq!(super::clean_name("", PhoneKind::Android), "Android phone");
+        assert_eq!(super::clean_name(&"x".repeat(500), PhoneKind::Iphone).len(), 40);
     }
 }

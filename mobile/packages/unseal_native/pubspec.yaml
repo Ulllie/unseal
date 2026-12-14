@@ -18,5 +18,8 @@ dev_dependencies:
 flutter:
   plugin:
     platforms:
+      android:
+        package: app.unseal.unseal_native
+        pluginClass: UnsealNativePlugin
       ios:
         pluginClass: UnsealNativePlugin

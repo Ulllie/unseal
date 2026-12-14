@@ -1,8 +1,9 @@
-// Draws the Unseal mark (an opened ring around a keyhole) and writes the iOS app icons (desktop/packaging/icon does the Mac ones).
+// Draws the Unseal mark (an opened ring around a keyhole) and writes the iOS and Android app icons (desktop/packaging/icon does the Mac ones).
 // Run from anywhere: swift mobile/scripts/make-icons.swift. The results are committed.
 import AppKit
 
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let android = here.appendingPathComponent("../android/app/src/main/res").standardized
 let ios = here.appendingPathComponent("../ios/Runner/Assets.xcassets/AppIcon.appiconset").standardized
 
 func rgb(_ hex: Int) -> CGColor {
@@ -82,4 +83,11 @@ do {
     func json(_ o: Any) throws -> Data { try JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys]) }
     try write(json(["images": [image("icon.png", nil), image("icon-dark.png", "dark"), image("icon-tinted.png", "tinted")], "info": info]), ios.appendingPathComponent("Contents.json"))
     try write(json(["info": info]), ios.deletingLastPathComponent().appendingPathComponent("Contents.json"))
+}
+
+// Android: the system cuts the shape. The canvas is 108 dp, of which a circle of 66 dp is always visible.
+do {
+    let dir = android.appendingPathComponent("mipmap-xxxhdpi")
+    try write(render(432, mark: 0.42, background: .none, ring: blue, keyhole: white), dir.appendingPathComponent("ic_launcher_mark.png"))
+    try write(render(432, mark: 0.42, background: .none, ring: (white, white), keyhole: white), dir.appendingPathComponent("ic_launcher_mono.png"))
 }

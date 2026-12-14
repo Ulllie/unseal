@@ -5,7 +5,7 @@ use std::{
 };
 
 use unseal_bw::{BiometricsProvider, BiometricsStatus, RequestCtx, SyncEvent, SyncState};
-use unseal_core::{short_account, ApproverKind, Enrollment, NewOwner, StatusKind, Storage, UnlockCoordinator};
+use unseal_core::{short_account, ApproverKind, Enrollment, NewOwner, PhoneKind, StatusKind, Storage, UnlockCoordinator};
 use unseal_phone::{PairingControl, PairingSession, PhoneService};
 use zeroize::Zeroizing;
 
@@ -44,7 +44,12 @@ impl Agent {
 
     /// "iPhone “Anna’s iPhone”"
     pub fn phone_name(&self) -> String {
-        self.storage.load_pairing().ok().flatten().map(|p| format!("iPhone \u{201c}{}\u{201d}", p.name)).unwrap_or_else(|| "your iPhone".into())
+        self.storage.load_pairing().ok().flatten().map(|p| p.label()).unwrap_or_else(|| "your phone".into())
+    }
+
+    /// Of the paired phone; `Other` if there is none.
+    pub fn phone_kind(&self) -> PhoneKind {
+        self.storage.load_pairing().ok().flatten().map_or(PhoneKind::Other, |p| p.kind)
     }
 
     pub fn about(&self) -> String {

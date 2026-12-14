@@ -1,5 +1,5 @@
 //! Menu bar UI: NSStatusItem/NSMenu (tray-icon + muda) and one NSPanel for everything else. No WebView.
-//! Setup walks through: choose Touch ID or iPhone -> (iPhone: QR -> compare codes) -> unlock the extension
+//! Setup walks through: choose Touch ID or phone -> (phone: QR -> compare codes) -> unlock the extension
 //! -> agree to connect the account. Every step is answered by buttons in that window.
 use std::{cell::RefCell, path::PathBuf, sync::Arc};
 
@@ -33,7 +33,7 @@ enum Action {
 /// Contents of the setup window.
 #[derive(Debug, Clone, PartialEq)]
 struct Screen {
-    /// Touch ID or iPhone: the whole window is `welcome::view`, the other fields are unused.
+    /// Touch ID or phone: the whole window is `welcome::view`, the other fields are unused.
     choice: bool,
     /// The "unlock the extension" step: refreshed when a browser connects, replaced by the question.
     guide: bool,
@@ -79,12 +79,12 @@ impl Screen {
         Self {
             primary: Some(("Turn off", Action::TurnOff)),
             secondary: Some(("Cancel", Action::Close)),
-            ..Self::new("Turn off unlocking with Unseal?", "The saved keys on this Mac will be deleted and the iPhone will be disconnected. You can still unlock Bitwarden with your master password, and set Unseal up again at any time.")
+            ..Self::new("Turn off unlocking with Unseal?", "The saved keys on this Mac will be deleted and the phone will be disconnected. You can still unlock Bitwarden with your master password, and set Unseal up again at any time.")
         }
     }
 
     fn qr(data: String) -> Self {
-        Self { qr: Some(data), primary: None, secondary: Some(("Cancel", Action::CancelPairing)), ..Self::new("Pair your iPhone", "Open Unseal on your iPhone, add a Mac and scan this code.") }
+        Self { qr: Some(data), primary: None, secondary: Some(("Cancel", Action::CancelPairing)), ..Self::new("Pair your phone", "Open Unseal on your phone, add a Mac and scan this code.") }
     }
 
     fn compare(phone: &str, sas: &str) -> Self {
@@ -104,7 +104,7 @@ impl Screen {
 
     fn offer(agent: &Agent, o: &PendingOffer) -> Self {
         let touch = agent.storage.method() == Some(ApproverKind::LocalBiometric);
-        let needs = if touch { "your fingerprint".to_string() } else { format!("{} and Face ID", agent.phone_name()) };
+        let needs = if touch { "your fingerprint".to_string() } else { format!("{} and {}", agent.phone_name(), agent.phone_kind().biometrics()) };
         let account = capitalized(&short_account(&o.user_id));
         let other = |was: &str, advice: &str| {
             format!("{account} in {}.\n\n{was} From now on it would take {needs}.\n\n{advice}", o.browser)
@@ -123,7 +123,7 @@ impl Screen {
             ),
             OfferReason::OtherOwner(old) => (
                 "Change who can unlock this account?",
-                other(&format!("Until now it was unlocked with {old}."), "If you did not change how you unlock or your iPhone, choose \u{201c}Not now\u{201d}."),
+                other(&format!("Until now it was unlocked with {old}."), "If you did not change how you unlock or your phone, choose \u{201c}Not now\u{201d}."),
                 "Change",
             ),
         };
@@ -139,8 +139,9 @@ impl Screen {
         Self { focus: false, ..Self::new("The fingerprints on this Mac have changed", "Touch ID can no longer open the saved key. Unlock Bitwarden with your master password; Unseal then asks whether the present fingerprints may unlock it.\n\nIf you did not add or remove a fingerprint, check Touch ID in System Settings: anyone who knows the password of this Mac can add one.") }
     }
 
-    fn connected(method: Option<ApproverKind>) -> Self {
-        let then = if method == Some(ApproverKind::LocalBiometric) { "touch the sensor" } else { "open Unseal on your iPhone" };
+    fn connected(agent: &Agent) -> Self {
+        let touch = agent.storage.method() == Some(ApproverKind::LocalBiometric);
+        let then = if touch { "touch the sensor".to_string() } else { format!("open Unseal on your {}", agent.phone_kind().noun()) };
         Self { focus: false, ..Self::new("You\u{2019}re all set", format!("Next time Bitwarden is locked, choose \u{201c}Unlock with biometrics\u{201d} in the extension and {then}.")) }
     }
 }
@@ -213,7 +214,7 @@ fn clicked(primary: bool) {
                     let result = a.coordinator.accept_offer(&user).await;
                     on_main(move |ui| match result {
                         _ if ui.pairing => {}
-                        Ok(()) => show(ui, Screen::connected(ui.agent.storage.method())),
+                        Ok(()) => show(ui, Screen::connected(&ui.agent)),
                         Err(e) => show(ui, Screen::new("Could not connect the account", format!("{}.\nLock and unlock the extension to try again.", capitalized(&e)))),
                     });
                 });
@@ -332,11 +333,10 @@ fn pair_phone(ui: &mut Ui) {
                     });
                     continue;
                 }
-                PairingEvent::Approving { phone_name, on_mac } => {
+                PairingEvent::Approving { phone, on_mac } => {
                     on_main(move |ui| {
                         if ui.pairing {
-                            let what = format!("iPhone \u{201c}{phone_name}\u{201d}");
-                            show(ui, Screen::approving(&ui.agent, &what, on_mac));
+                            show(ui, Screen::approving(&ui.agent, &phone, on_mac));
                         }
                     });
                     continue;

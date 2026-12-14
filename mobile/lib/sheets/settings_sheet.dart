@@ -22,7 +22,7 @@ class _SettingsSheet extends StatelessWidget {
           listenable: client,
           builder: (context, _) => Section(
             header: Strings.confirmation,
-            footer: Strings.biometryFollows(client.snapshot.biometryName),
+            footer: client.snapshot.byFinger ? Strings.fingerFollows : Strings.biometryFollows(client.snapshot.biometryName),
             rows: [
               _choice(ConfirmStyle.swipe, 'arrow.right.circle', Strings.swipe),
               _choice(ConfirmStyle.button, 'hand.tap', Strings.button),

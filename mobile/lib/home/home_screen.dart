@@ -71,12 +71,27 @@ class _HomeScreenState extends State<HomeScreen> {
           child: Column(children: [
             _Header(client: client),
             const SizedBox(height: 12),
-            const Spacer(),
-            HeroView(phase: s.phase, countdown: client.countdown, requestCount: s.requestCount, failureCount: s.failureCount, pull: _pull),
-            const SizedBox(height: 36),
-            _StatusText(snapshot: s),
-            const SizedBox(height: 12),
-            const Spacer(),
+            Expanded(
+              child: AnimatedAlign(
+                // The panel that asks for a finger takes the lower part of the screen; Face ID shows itself at the top.
+                alignment: s.byFinger && s.phase == Phase.authenticating ? Alignment.topCenter : Alignment.center,
+                duration: reduceMotion(context) ? Duration.zero : const Duration(milliseconds: 450),
+                curve: Curves.easeInOutCubic,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  HeroView(
+                    phase: s.phase,
+                    countdown: client.countdown,
+                    requestCount: s.requestCount,
+                    failureCount: s.failureCount,
+                    pull: _pull,
+                    byFinger: s.byFinger,
+                  ),
+                  const SizedBox(height: 36),
+                  _StatusText(snapshot: s),
+                  const SizedBox(height: 12),
+                ]),
+              ),
+            ),
             SizedBox(height: 140, child: _Footer(client: client, pull: _pull, feel: _feel)),
           ]),
         ),
@@ -304,7 +319,7 @@ class _Footer extends StatelessWidget {
               SwipeToUnlock(
                 key: ValueKey(r.id),
                 enabled: s.armed,
-                biometryName: s.biometryName,
+                biometryHint: s.byFinger ? Strings.fingerWillBeAsked : Strings.biometryWillOpen(s.biometryName),
                 biometrySymbol: s.biometrySymbol,
                 feel: feel,
                 onPull: (p) => pull.value = p,

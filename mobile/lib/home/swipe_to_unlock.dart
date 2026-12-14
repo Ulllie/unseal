@@ -26,7 +26,7 @@ class SwipeToUnlock extends StatefulWidget {
   const SwipeToUnlock({
     super.key,
     required this.enabled,
-    required this.biometryName,
+    required this.biometryHint,
     required this.biometrySymbol,
     required this.feel,
     required this.onPull,
@@ -34,7 +34,7 @@ class SwipeToUnlock extends StatefulWidget {
   });
 
   final bool enabled;
-  final String biometryName;
+  final String biometryHint;
   final String biometrySymbol;
   final SwipeFeel feel;
   final ValueChanged<Pull> onPull;
@@ -181,7 +181,7 @@ class _SwipeToUnlockState extends State<SwipeToUnlock> with TickerProviderStateM
       button: true,
       enabled: widget.enabled,
       label: Strings.unlock,
-      hint: Strings.biometryWillOpen(widget.biometryName),
+      hint: widget.biometryHint,
       onTap: _confirm,
       excludeSemantics: true,
       child: SizedBox(

@@ -7,7 +7,7 @@ pub mod storage;
 pub use approver::{Approval, ApproveError, Approver, ApproverKind, Availability, ResultStatus, UnlockRequest};
 pub use biometric::BiometricApprover;
 pub use coordinator::{short_account, Enrollment, NewOwner, PendingOffer, OfferReason, StatusKind, UnlockCoordinator, UnlockEvent};
-pub use storage::{Identity, PhonePairing, Storage};
+pub use storage::{Identity, PhoneKind, PhonePairing, Storage};
 
 /// Text from outside (phone name, browser name) as it may appear in a security question: one short line
 /// without invisible characters or the quotes Unseal puts around names. `None`: nothing is left.

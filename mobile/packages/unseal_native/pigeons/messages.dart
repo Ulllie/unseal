@@ -7,6 +7,8 @@ import 'package:pigeon/pigeon.dart';
 @ConfigurePigeon(PigeonOptions(
   dartOut: 'lib/src/messages.g.dart',
   swiftOut: 'ios/unseal_native/Sources/unseal_native/Messages.g.swift',
+  kotlinOut: 'android/src/main/kotlin/app/unseal/unseal_native/Messages.g.kt',
+  kotlinOptions: KotlinOptions(package: 'app.unseal.unseal_native'),
   dartPackageName: 'unseal_native',
 ))
 enum Phase {

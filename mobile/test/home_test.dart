@@ -1,11 +1,17 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:unseal/app.dart';
+import 'package:unseal/home/hero_view.dart';
 import 'package:unseal/home/swipe_to_unlock.dart';
 import 'package:unseal/strings.dart';
 import 'package:unseal_native/unseal_native.dart';
 
 import 'support/fakes.dart';
+
+const _both = TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android});
+
+/// The screens are the same on both phones; only the font and the words about biometrics differ.
+void testBoth(String name, WidgetTesterCallback body) => testWidgets(name, body, variant: _both);
 
 void main() {
   late FakeHost host;
@@ -32,7 +38,7 @@ void main() {
 
   Offset knob(WidgetTester tester) => tester.getTopLeft(find.byType(SwipeToUnlock)) + const Offset(32, 32);
 
-  testWidgets('the whole swipe confirms the request on screen, once', (tester) async {
+  testBoth('the whole swipe confirms the request on screen, once', (tester) async {
     await open(tester, snapshot(Phase.requested));
     await tester.dragFrom(knob(tester), const Offset(400, 0));
     await tester.pump();
@@ -40,7 +46,7 @@ void main() {
     expect(ui.calls, ['begin', 'finish']);
   });
 
-  testWidgets('letting go near the end confirms, half way does not', (tester) async {
+  testBoth('letting go near the end confirms, half way does not', (tester) async {
     await open(tester, snapshot(Phase.requested));
     const travel = 402 - 64 - 64.0;
     await tester.dragFrom(knob(tester), const Offset(travel * 0.5, 0));
@@ -52,14 +58,14 @@ void main() {
     expect(host.calls, ['approve r1']);
   });
 
-  testWidgets('only the knob can be dragged, a tap does nothing', (tester) async {
+  testBoth('only the knob can be dragged, a tap does nothing', (tester) async {
     await open(tester, snapshot(Phase.requested));
     await tester.dragFrom(knob(tester) + const Offset(120, 0), const Offset(400, 0));
     await tester.tapAt(knob(tester));
     expect(host.calls, isEmpty);
   });
 
-  testWidgets('a request that has just appeared cannot be confirmed', (tester) async {
+  testBoth('a request that has just appeared cannot be confirmed', (tester) async {
     await open(tester, snapshot(Phase.requested, armed: false));
     await tester.dragFrom(knob(tester), const Offset(400, 0));
     expect(host.calls, isEmpty);
@@ -71,7 +77,7 @@ void main() {
     expect(host.calls, ['approve r1']);
   });
 
-  testWidgets('a swipe does not carry over to another request', (tester) async {
+  testBoth('a swipe does not carry over to another request', (tester) async {
     await open(tester, snapshot(Phase.requested));
     final finger = await tester.startGesture(knob(tester));
     await finger.moveBy(const Offset(150, 0));
@@ -81,7 +87,7 @@ void main() {
     expect(host.calls, isNot(contains('approve r2')));
   });
 
-  testWidgets('every state shows its text and buttons', (tester) async {
+  testBoth('every state shows its text and buttons', (tester) async {
     await open(tester, snapshot(Phase.idle));
     expect(find.text(Strings.ready), findsOneWidget);
     await show(tester, snapshot(Phase.requested, requests: 1, pending: 3));
@@ -99,7 +105,7 @@ void main() {
     expect(ui.calls.where((c) => c.startsWith('feedback')), ['feedback light', 'feedback success', 'feedback error']);
   });
 
-  testWidgets('settings change the way to confirm', (tester) async {
+  testBoth('settings change the way to confirm', (tester) async {
     await open(tester, snapshot(Phase.idle));
     await tester.tap(find.bySemanticsLabel(Strings.settings));
     await tester.pump();
@@ -112,7 +118,28 @@ void main() {
     expect(find.text(Strings.confirmation), findsNothing);
   });
 
-  testWidgets('pairing: codes are compared, then the sheet closes by itself', (tester) async {
+  testBoth('pairing: the scanner does not come back while the sheet leaves', (tester) async {
+    PairInfo at(PairPhase p) => PairInfo(phase: p, error: p == PairPhase.failed ? 'Нет связи' : null, noteIsSerious: false);
+    await open(tester, snapshot(Phase.idle, paired: false));
+    await tester.tap(find.text(Strings.addMac));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(QrScanner), findsOneWidget);
+    await show(tester, snapshot(Phase.idle, paired: false, pairing: at(PairPhase.failed)));
+    expect(find.byType(QrScanner), findsNothing);
+    await tester.tap(find.text(Strings.close));
+    await tester.pump();
+    expect(host.calls, ['cancelPairing']);
+    await show(tester, snapshot(Phase.idle, paired: false), wait: const Duration(milliseconds: 20));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byType(QrScanner), findsNothing);
+    }
+    expect(find.text('Нет связи'), findsNothing);
+    expect(host.calls, ['cancelPairing', 'cancelPairing']);
+  });
+
+  testBoth('pairing: codes are compared, then the sheet closes by itself', (tester) async {
     PairInfo at(PairPhase p) => PairInfo(phase: p, code: p == PairPhase.compareCodes ? '123 456' : null, noteIsSerious: false);
     await open(tester, snapshot(Phase.idle, paired: false));
     await tester.tap(find.text(Strings.addMac));
@@ -131,7 +158,7 @@ void main() {
     expect(host.calls, contains('dismissBanner'));
   });
 
-  testWidgets('a Mac is removed only after the question', (tester) async {
+  testBoth('a Mac is removed only after the question', (tester) async {
     await open(tester, snapshot(Phase.idle));
     Future<void> tap(Finder f) async {
       await tester.tap(f);
@@ -146,4 +173,45 @@ void main() {
     await tap(find.text(Strings.remove));
     expect(host.calls, ['removeMac m1']);
   });
+
+  testBoth('the picture makes room for the panel that asks for a finger, but not for Face ID', (tester) async {
+    for (final finger in [true, false]) {
+      await open(tester, snapshot(Phase.requested, finger: finger));
+      final before = tester.getTopLeft(find.byType(HeroView)).dy;
+      await show(tester, snapshot(Phase.authenticating, finger: finger));
+      final moved = before - tester.getTopLeft(find.byType(HeroView)).dy;
+      expect(moved, finger ? greaterThan(50) : 0);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testBoth('settings speak about a finger', (tester) async {
+    await open(tester, snapshot(Phase.idle, finger: true));
+    await tester.tap(find.bySemanticsLabel(Strings.settings));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text(Strings.fingerFollows), findsOneWidget);
+  });
+
+  testWidgets('the back gesture goes one step at a time', (tester) async {
+    await open(tester, snapshot(Phase.idle, finger: true));
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await tester.tap(find.bySemanticsLabel(Strings.myMacs));
+    await settle();
+    await tester.tap(find.text('MacBook Pro').last);
+    await settle();
+    expect(find.text(Strings.removePairing), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(find.text(Strings.removePairing), findsNothing);
+    expect(find.text(Strings.done), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await settle();
+    expect(find.text(Strings.done), findsNothing);
+    expect(find.text(Strings.ready), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }

@@ -22,7 +22,8 @@ class _AddMacSheet extends StatefulWidget {
 }
 
 class _AddMacSheetState extends State<_AddMacSheet> {
-  late PairPhase _phase = widget.client.snapshot.pairing.phase;
+  late PairInfo _pairing = widget.client.snapshot.pairing;
+  ModalRoute<Object?>? _sheet;
 
   @override
   void initState() {
@@ -31,22 +32,34 @@ class _AddMacSheetState extends State<_AddMacSheet> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // This page has a navigator of its own inside the sheet.
+    _sheet = ModalRoute.of(Navigator.of(context).context);
+  }
+
+  @override
   void dispose() {
     widget.client.removeListener(_changed);
+    // The camera works until the sheet is gone and may have read a code on the way out.
+    widget.client.cancelPairing();
     super.dispose();
   }
 
   void _changed() {
-    final now = widget.client.snapshot.pairing.phase;
-    final added = _phase == PairPhase.waitingForMac && now == PairPhase.idle;
-    setState(() => _phase = now);
-    if (added) closeSheet(context);
+    // On its way out the sheet keeps its last picture. With the scanner back in it, the code that is still on the
+    // screen of the Mac would begin a pairing nobody sees.
+    if (!(_sheet?.isActive ?? false)) return;
+    final now = widget.client.snapshot.pairing;
+    final added = _pairing.phase == PairPhase.waitingForMac && now.phase == PairPhase.idle;
+    if (added) return closeSheet(context);
+    setState(() => _pairing = now);
   }
 
   @override
   Widget build(BuildContext context) => SheetPage(
         title: Strings.addMac,
-        child: Padding(padding: const EdgeInsets.all(16), child: _content(widget.client.snapshot.pairing)),
+        child: Padding(padding: const EdgeInsets.all(16), child: _content(_pairing)),
       );
 
   Widget _content(PairInfo p) {
@@ -66,7 +79,7 @@ class _AddMacSheetState extends State<_AddMacSheet> {
           const Expanded(
             child: ClipRRect(
               borderRadius: BorderRadius.all(Radius.circular(12)),
-              child: UiKitView(viewType: 'unseal/qr-scanner'),
+              child: QrScanner(),
             ),
           ),
           gap,
@@ -82,8 +95,7 @@ class _AddMacSheetState extends State<_AddMacSheet> {
         return centered([
           Text(Strings.codeOnPhone, style: systemFont(17, color: Palette.label2)),
           gap,
-          Text(p.code ?? '',
-              style: const TextStyle(inherit: false, fontFamily: '.AppleSystemUIFontMonospaced', fontFamilyFallback: ['Menlo'], fontSize: 48, fontWeight: FontWeight.w700, color: Palette.white)),
+          Text(p.code ?? '', style: codeFont(48)),
           gap,
           Text(Strings.compareCodes, textAlign: TextAlign.center, style: systemFont(17)),
           if (note != null) ...[

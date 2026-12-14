@@ -24,6 +24,7 @@ abstract final class Strings {
   static const cannotWork = 'Unseal не может работать';
 
   static String biometryWillOpen(String name) => 'Откроется $name';
+  static const fingerWillBeAsked = 'Затем приложите палец к сканеру';
   static String onMacs(int all, int online) => online > 0 ? '$all Mac · $online на связи' : '$all Mac';
   static String request(String account, String browser, String desktop, int more) =>
       '$account\n$browser на $desktop${more > 0 ? '\nЕщё запросов: $more' : ''}';
@@ -35,6 +36,7 @@ abstract final class Strings {
   static const swipe = 'Свайп';
   static const button = 'Кнопка';
   static String biometryFollows(String name) => 'После свайпа или нажатия всегда открывается $name.';
+  static const fingerFollows = 'После свайпа или нажатия всегда нужно приложить палец к сканеру.';
 
   static String paired(String date) => 'Сопряжён $date';
   static const name = 'Имя';

@@ -1,0 +1,7 @@
+*.iml
+.gradle/
+.cxx/
+build/
+/local.properties
+# Built by scripts/build-native.sh
+/src/main/jniLibs/
