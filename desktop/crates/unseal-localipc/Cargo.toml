@@ -1,0 +1,9 @@
+[package]
+name = "unseal-localipc"
+description = "Framing and handshake between unseal-nm-host and the agent over a Unix domain socket (std only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

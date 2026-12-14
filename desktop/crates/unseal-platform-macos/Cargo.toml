@@ -1,0 +1,18 @@
+[package]
+name = "unseal-platform-macos"
+description = "macOS platform: Secure Enclave (CryptoKit shim), Keychain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+unseal-platform = { path = "../unseal-platform" }
+security-framework = "3"
+core-foundation = "0.10"
+libc = "0.2"
+zeroize = "1"
+p256 = { version = "0.13", features = ["ecdh"] }
+getrandom = "0.2"
+thiserror = "2"
+tracing = "0.1"

@@ -1,0 +1,16 @@
+[package]
+name = "unseal-bw"
+description = "Bitwarden SDK-IPC adapter (bitwarden-ipc pinned), RPC handlers, passive shared-unlock receiver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bitwarden-ipc = { git = "https://github.com/bitwarden/sdk-internal", rev = "3bc960095e35f0adfcfe4d24079a9cebe1b10481", features = ["test-support"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+async-trait = "0.1"
+thiserror = "2"
+zeroize = "1"

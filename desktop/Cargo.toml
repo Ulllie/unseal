@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/unseal-proto", "crates/unseal-bw", "crates/unseal-localipc", "crates/unseal-platform", "crates/unseal-crypto", "crates/unseal-core", "crates/unseal-phone", "crates/unseal-manifests", "crates/unseal-platform-macos", "apps/unseal-nm-host", "apps/unseal-agent", "tools/fake-extension", "tools/phone-sim"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"

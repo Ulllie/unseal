@@ -1,0 +1,10 @@
+[package]
+name = "unseal-platform"
+description = "Platform abstraction traits (HardwareKey, SecureKeyStore, ...)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = "2"
+zeroize = "1"
