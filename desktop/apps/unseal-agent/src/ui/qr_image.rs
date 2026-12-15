@@ -1,9 +1,9 @@
-//! Draws the pairing QR code as a PNG.
+//! Draws the pairing QR code. `setup.slint` puts the logo on its centre.
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-pub(super) static LOGO: &[u8] = include_bytes!("../../../../packaging/icon/logo.png");
-/// Width of the logo's dark tile relative to the whole code, and the tile's share of `logo.png`.
-pub(super) const QR_LOGO: f64 = 0.19;
-pub(super) const LOGO_TILE: f64 = 824.0 / 1024.0;
+/// Width of the logo's dark tile relative to the whole code. The tile is 824/1024 of `logo.png`, so the
+/// picture is 0.2361 of the code wide: that number is in `setup.slint`.
+const QR_LOGO: f32 = 0.19;
 
 /// Signed distance from `(x, y)` to a rounded square centred at the origin (negative inside).
 fn rounded_square(x: f32, y: f32, half: f32, radius: f32) -> f32 {
@@ -13,7 +13,7 @@ fn rounded_square(x: f32, y: f32, half: f32, radius: f32) -> f32 {
 
 /// Pairing QR drawn with round dots and soft corner markers on a white rounded card. The centre is left
 /// empty for the logo: it hides about 5 % of the modules, error correction M restores up to 15 %.
-pub(super) fn qr_png(data: &str) -> Vec<u8> {
+pub(super) fn qr_image(data: &str) -> Image {
     let code = qrcode::QrCode::with_error_correction_level(data.as_bytes(), qrcode::EcLevel::M).expect("qr");
     let w = code.width() as i32;
     let colors = code.to_colors();
@@ -21,7 +21,7 @@ pub(super) fn qr_png(data: &str) -> Vec<u8> {
     let full = w + 2 * quiet;
     let size = full * scale;
     let mid = w as f32 / 2.0;
-    let clear = full as f32 * QR_LOGO as f32 / 2.0 + 0.8;
+    let clear = full as f32 * QR_LOGO / 2.0 + 0.8;
     let in_finder = |x: i32, y: i32| (x < 7 && y < 7) || (x >= w - 7 && y < 7) || (x < 7 && y >= w - 7);
 
     // distance to the nearest dark shape, in modules
@@ -44,20 +44,17 @@ pub(super) fn qr_png(data: &str) -> Vec<u8> {
     };
     let coverage = |modules: f32| (0.5 - modules * scale as f32).clamp(0.0, 1.0);
 
-    let mut img = Vec::with_capacity((size * size * 2) as usize);
+    let mut img = SharedPixelBuffer::<Rgba8Pixel>::new(size as u32, size as u32);
+    let mut out = img.make_mut_slice().iter_mut();
     for py in 0..size {
         for px in 0..size {
             let (x, y) = ((px as f32 + 0.5) / scale as f32, (py as f32 + 0.5) / scale as f32);
             let card = rounded_square(x - full as f32 / 2.0, y - full as f32 / 2.0, full as f32 / 2.0, 3.0);
             let dark = coverage(distance(x - quiet as f32, y - quiet as f32));
-            img.push((255.0 - 245.0 * dark).round() as u8);
-            img.push((255.0 * coverage(card)).round() as u8);
+            let grey = (255.0 - 245.0 * dark).round() as u8;
+            *out.next().unwrap() = Rgba8Pixel { r: grey, g: grey, b: grey, a: (255.0 * coverage(card)).round() as u8 };
         }
     }
-    let mut out = vec![];
-    let mut enc = png::Encoder::new(&mut out, size as u32, size as u32);
-    enc.set_color(png::ColorType::GrayscaleAlpha);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.write_header().unwrap().write_image_data(&img).unwrap();
-    out
+    drop(out);
+    Image::from_rgba8(img)
 }

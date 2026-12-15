@@ -1,12 +1,12 @@
 [package]
 name = "unseal-platform-macos"
-description = "macOS platform: Secure Enclave (CryptoKit shim), Keychain"
+description = "What Unseal needs from macOS: Secure Enclave, Touch ID, Keychain, Bonjour"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 build = "build.rs"
 
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 unseal-platform.workspace = true
 security-framework = "3"
 core-foundation = "0.10"

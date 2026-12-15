@@ -1,5 +1,5 @@
 //! In-process end-to-end: pairing (QR+SAS) -> enrollment -> unlock via real TCP/Noise with phone-sim,
-//! real Secure Enclave M_se, dev file key store. Covers `unseal-core` as well as `unseal-phone`.
+//! on a Mac with the real Secure Enclave, dev file key store. Covers `unseal-core` as well as `unseal-phone`.
 //! Here: the stand-ins and the set-up; the tests are in the modules.
 mod holder;
 mod pairing;
@@ -11,9 +11,20 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use phone_sim::SimPhone;
 use unseal_core::{Approver, ApproverKind, BiometricApprover, Enrollment, NewHolder, OfferReason, StatusKind, Storage, UnlockCoordinator, UnlockEvent};
 use unseal_phone::{PairingEvent, PhoneApprover, PhoneService};
-use unseal_platform::{BiometricKey, BiometricState, Discovery, HardwareKey, Notifier, OwnerCheck, PlatformError, SecureKeyStore};
-use unseal_platform_macos::{FileStore, KeychainFallbackKey, SecureEnclaveKey};
+use unseal_platform::{words::BIOMETRICS, BiometricKey, BiometricState, Discovery, FileStore, HardwareKey, HardwareKeyMode, Notifier, OwnerCheck, PlatformError, SecureKeyStore, SoftwareKey};
 use zeroize::Zeroizing;
+
+const SOFTWARE: SoftwareKey = SoftwareKey(HardwareKeyMode::KeychainFallback);
+
+/// `M_se`: the real chip where the tests can use it.
+#[cfg(target_os = "macos")]
+fn chip() -> Arc<dyn HardwareKey> {
+    Arc::new(unseal_platform_macos::SecureEnclaveKey)
+}
+#[cfg(not(target_os = "macos"))]
+fn chip() -> Arc<dyn HardwareKey> {
+    Arc::new(SOFTWARE)
+}
 
 struct NoDisc;
 impl Discovery for NoDisc {
@@ -71,7 +82,7 @@ const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissL
 
 async fn setup() -> (Arc<Storage>, Arc<PhoneService>, Arc<UnlockCoordinator>, SimPhone, tempdir::D) {
     let dir = tempdir::D::new();
-    let storage = Arc::new(Storage::open(dir.0.clone(), Arc::new(FileStore::new(dir.0.join("keys")).unwrap()), Arc::new(SecureEnclaveKey)).unwrap());
+    let storage = Arc::new(Storage::open(dir.0.clone(), Arc::new(FileStore::new(dir.0.join("keys")).unwrap()), chip()).unwrap());
     storage.identity("Test Mac").unwrap();
     let svc = PhoneService::new(storage.clone(), Arc::new(NoDisc), Arc::new(NoNotify), true);
     let coord = Arc::new(UnlockCoordinator::new(storage.clone(), vec![Arc::new(PhoneApprover::new(svc.clone())) as Arc<dyn Approver>], FakeOwner::new(true)).with_ttl(Duration::from_secs(8)));
@@ -128,7 +139,7 @@ impl BiometricKey for FakeTouch {
         (self.state() == BiometricState::Ready).then(|| vec![self.0.lock().unwrap().set])
     }
     fn create(&self) -> Result<(Vec<u8>, Vec<u8>), PlatformError> {
-        KeychainFallbackKey.create()
+        SOFTWARE.create()
     }
     fn ecdh(&self, handle: &[u8], peer_pub: &[u8], reason: &str, prompt: u64) -> Result<Zeroizing<[u8; 32]>, PlatformError> {
         self.0.lock().unwrap().prompts.push(reason.into());
@@ -138,7 +149,7 @@ impl BiometricKey for FakeTouch {
                 return Err(PlatformError::Unavailable("cancelled".into()));
             }
             if f.answer == Some(true) {
-                return KeychainFallbackKey.ecdh(handle, peer_pub);
+                return SOFTWARE.ecdh(handle, peer_pub);
             }
             drop(f);
             std::thread::sleep(Duration::from_millis(10));
@@ -159,7 +170,7 @@ fn touch_setup_with(owner: bool) -> (Arc<Storage>, Arc<FakeTouch>, Arc<UnlockCoo
     let owner = FakeOwner::new(owner);
     let dir = tempdir::D::new();
     let touch = Arc::new(FakeTouch::default());
-    let storage = Storage::open(dir.0.clone(), Arc::new(FileStore::new(dir.0.join("keys")).unwrap()), Arc::new(SecureEnclaveKey)).unwrap().with_biometrics(touch.clone());
+    let storage = Storage::open(dir.0.clone(), Arc::new(FileStore::new(dir.0.join("keys")).unwrap()), chip()).unwrap().with_biometrics(touch.clone());
     let storage = Arc::new(storage);
     storage.identity("Test Mac").unwrap();
     let svc = PhoneService::new(storage.clone(), Arc::new(NoDisc), Arc::new(NoNotify), true);

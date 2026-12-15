@@ -1,15 +1,16 @@
 //! What happens when a button is pressed: pairing a phone, changing the way to unlock, connecting an account.
 use unseal_core::{ApproverKind, NewHolder};
 use unseal_phone::PairingEvent;
+use unseal_platform::words::BIOMETRICS;
 
 use super::{
-    choose_method::Choice,
-    on_main,
-    panel::{self, show},
-    refresh,
+    choice::Choice,
+    on_main, refresh,
     screen::{capitalized, Action, Screen},
+    window::{self, show},
     Ui,
 };
+use crate::browsers;
 
 /// Deferred to the next main-loop turn: the action may rebuild the window that owns the button.
 pub(super) fn clicked(primary: bool) {
@@ -26,10 +27,10 @@ pub(super) fn clicked(primary: bool) {
             Action::CancelPairing | Action::CancelChange => {
                 ui.agent.withdraw();
                 end_pairing(ui);
-                panel::hide(ui);
+                window::hide(ui);
             }
             Action::Connect(user) => {
-                panel::hide(ui);
+                window::hide(ui);
                 let a = ui.agent.clone();
                 ui.rt.spawn(async move {
                     let result = a.coordinator.accept_offer(&user).await;
@@ -40,20 +41,24 @@ pub(super) fn clicked(primary: bool) {
                     });
                 });
             }
+            Action::ConnectBrowsers => match browsers::connect() {
+                Ok(()) => show_guide(ui),
+                Err(e) => show(ui, Screen::new("Could not connect the browsers", e)),
+            },
             Action::NotNow(user) => {
                 ui.agent.coordinator.decline_offer(&user);
-                panel::hide(ui);
+                window::hide(ui);
             }
             Action::TurnOff => {
                 let result = ui.agent.turn_off();
                 ui.status.set_text(refresh(&ui.agent));
                 match result {
-                    Ok(()) => panel::hide(ui),
+                    Ok(()) => window::hide(ui),
                     Err(e) => show(ui, Screen::new("Could not turn off completely", e)),
                 }
             }
             Action::Close => {
-                panel::hide(ui);
+                window::hide(ui);
             }
         }
     });
@@ -70,22 +75,22 @@ pub(super) fn chosen(choice: Choice) {
         if !ui.screen.as_ref().is_some_and(|s| s.choice) {
             return;
         }
-        let touch = match choice {
-            Choice::Close => return panel::hide(ui),
+        let biometrics = match choice {
+            Choice::Close => return window::hide(ui),
             Choice::PairPhone => return pair_phone(ui),
-            Choice::TouchId => true,
+            Choice::Biometrics => true,
             Choice::PairedPhone => false,
         };
         if ui.pairing {
             return;
         }
         begin_change(ui);
-        let what = if touch { "Touch ID".to_string() } else { ui.agent.phone_name() };
-        let on_mac = !ui.agent.coordinator.asks_present_holder(&if touch { NewHolder::TouchId } else { NewHolder::PairedPhone });
-        show(ui, Screen::approving(&ui.agent, &what, on_mac));
+        let what = if biometrics { BIOMETRICS.to_string() } else { ui.agent.phone_name() };
+        let by_owner = !ui.agent.coordinator.asks_present_holder(&if biometrics { NewHolder::Biometrics } else { NewHolder::PairedPhone });
+        show(ui, Screen::approving(&ui.agent, &what, by_owner));
         let a = ui.agent.clone();
         ui.rt.spawn(async move {
-            let result = if touch { a.choose_touch_id().await } else { a.choose_paired_phone().await };
+            let result = if biometrics { a.choose_biometrics().await } else { a.choose_paired_phone().await };
             on_main(move |ui| {
                 let shown = ui.pairing; // off when the user pressed Cancel
                 end_pairing(ui);
@@ -108,14 +113,26 @@ fn begin_change(ui: &mut Ui) {
 /// The method is chosen and works: explain what is left to do.
 fn method_ready(ui: &mut Ui) {
     ui.status.set_text(refresh(&ui.agent));
-    let next = if !ui.agent.storage.vault_list().is_empty() {
-        Screen::switched(&ui.agent)
-    } else if ui.agent.storage.method() == Some(ApproverKind::LocalBiometric) {
-        Screen::guide(&ui.agent, "Touch ID is on. Last step: connect Bitwarden")
+    if ui.agent.storage.vault_list().is_empty() {
+        show_guide(ui);
     } else {
-        Screen::guide(&ui.agent, &format!("{} is paired. Last step: connect Bitwarden", ui.agent.phone_name()))
+        show(ui, Screen::switched(&ui.agent));
+    }
+}
+
+/// What is left to do after the choice: the browsers have to know Unseal, then the extension has to be unlocked.
+pub(super) fn show_guide(ui: &mut Ui) {
+    if !browsers::connected() {
+        return show(ui, Screen::browsers(browsers::foreign()));
+    }
+    let title = if !ui.agent.storage.vault_list().is_empty() {
+        "Connect a Bitwarden account".to_string()
+    } else if ui.agent.storage.method() == Some(ApproverKind::LocalBiometric) {
+        format!("{BIOMETRICS} is on. Last step: connect Bitwarden")
+    } else {
+        format!("{} is paired. Last step: connect Bitwarden", ui.agent.phone_name())
     };
-    show(ui, next);
+    show(ui, Screen::guide(&ui.agent, &title));
 }
 
 pub(super) fn show_choice(ui: &mut Ui) {
@@ -154,10 +171,10 @@ fn pair_phone(ui: &mut Ui) {
                     });
                     continue;
                 }
-                PairingEvent::Approving { phone, on_mac } => {
+                PairingEvent::Approving { phone, by_owner } => {
                     on_main(move |ui| {
                         if ui.pairing {
-                            show(ui, Screen::approving(&ui.agent, &phone, on_mac));
+                            show(ui, Screen::approving(&ui.agent, &phone, by_owner));
                         }
                     });
                     continue;

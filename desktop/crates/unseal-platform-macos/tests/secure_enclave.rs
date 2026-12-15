@@ -1,6 +1,6 @@
 //! Secure Enclave via CryptoKit shim from an ad-hoc signed cargo test binary.
 use p256::{ecdh::diffie_hellman, elliptic_curve::sec1::ToEncodedPoint, PublicKey, SecretKey};
-use unseal_platform::{HardwareKey, SecureKeyStore};
+use unseal_platform::{HardwareKey, HardwareKeyMode, SecureKeyStore, SoftwareKey};
 use unseal_platform_macos::*;
 
 #[test]
@@ -28,7 +28,7 @@ fn keychain_roundtrip() {
 
 #[test]
 fn fallback_key_matches_contract() {
-    let k = KeychainFallbackKey;
+    let k = SoftwareKey(HardwareKeyMode::KeychainFallback);
     let (h, pubk) = k.create().unwrap();
     let peer = SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
     let z = k.ecdh(&h, peer.public_key().to_encoded_point(false).as_bytes()).unwrap();

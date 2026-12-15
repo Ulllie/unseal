@@ -2,6 +2,9 @@ use std::{path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=swift/UnsealSE");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let obj = out.join("unseal_se.o");
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
@@ -13,7 +16,7 @@ fn main() {
         .arg(format!("{arch}-apple-macos13.0"))
         .arg("-o")
         .arg(&obj)
-        .args(["swift/UnsealSE/se.swift", "swift/UnsealSE/bio.swift"])
+        .args(["swift/UnsealSE/se.swift", "swift/UnsealSE/bio.swift", "swift/UnsealSE/system.swift"])
         .status()
         .expect("swiftc not found (install Command Line Tools)");
     assert!(status.success(), "swiftc failed");

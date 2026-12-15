@@ -1,4 +1,4 @@
-// Draws the Unseal mark (an opened ring around a keyhole) and writes every icon of the Mac, iOS and Android apps.
+// Draws the Unseal mark (an opened ring around a keyhole) and writes every icon of the desktop, iOS and Android apps.
 // Run from anywhere: swift branding/make-icons.swift. The results are committed.
 import AppKit
 
@@ -110,3 +110,20 @@ try tool.run(); tool.waitUntilExit()
 precondition(tool.terminationStatus == 0, "iconutil failed")
 try write(render(36, mark: 0.92, background: .none, ring: (black, black), keyhole: black), mac.appendingPathComponent("tray.png"))
 try write(render(512, mark: 0.5, background: .tile, ring: blue, keyhole: white), mac.appendingPathComponent("logo.png"))
+
+// Windows: the program and the system tray, which does not recolour icons. An .ico is a list of PNG files.
+do {
+    let sizes = [16, 24, 32, 48, 64, 256]
+    let images = sizes.map { render($0, mark: $0 <= 32 ? 0.58 : 0.5, background: .tile, ring: blue, keyhole: white) }
+    var ico = Data([0, 0, 1, 0, UInt8(sizes.count), 0])
+    func add(_ v: Int, bytes: Int) { for i in 0..<bytes { ico.append(UInt8(v >> (8 * i) & 0xFF)) } }
+    var offset = 6 + 16 * sizes.count
+    for (size, png) in zip(sizes, images) {
+        ico.append(contentsOf: [UInt8(size & 0xFF), UInt8(size & 0xFF), 0, 0, 1, 0, 32, 0])
+        add(png.count, bytes: 4); add(offset, bytes: 4)
+        offset += png.count
+    }
+    images.forEach { ico.append($0) }
+    try write(ico, mac.appendingPathComponent("Unseal.ico"))
+    try write(images[2], mac.appendingPathComponent("tray-color.png"))
+}

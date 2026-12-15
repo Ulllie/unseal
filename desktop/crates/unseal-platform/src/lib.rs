@@ -1,5 +1,13 @@
-//! Platform traits. Implemented by `unseal-platform-macos` now; Windows/Linux later.
+//! What Unseal needs from an operating system. One crate per system implements it (`unseal-platform-macos`,
+//! `unseal-platform-windows`), all with the same names, so the agent picks one in a single line.
 use zeroize::Zeroizing;
+
+pub mod files;
+mod software;
+pub mod words;
+
+pub use files::FileStore;
+pub use software::SoftwareKey;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformError {
@@ -11,16 +19,32 @@ pub enum PlatformError {
     Other(String),
 }
 
-/// How the "Mac share" of the key is bound to this computer. Visible in UI and logs, never silent.
+/// How the computer's share of the key is bound to this computer. Visible in UI and logs, never silent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardwareKeyMode {
     /// P-256 key inside the Secure Enclave; non-extractable.
     SecureEnclave,
     /// DEV / FALLBACK: P-256 scalar in the file-based Keychain. Weaker binding.
     KeychainFallback,
+    /// P-256 key inside the TPM of a PC; non-extractable.
+    Tpm,
+    /// P-256 scalar encrypted by Windows for this user: for a PC without a usable TPM. Weaker binding.
+    DpapiFallback,
 }
 
-/// A P-256 ECDH key the private part of which never leaves the platform (or, in fallback mode, the keychain).
+impl HardwareKeyMode {
+    /// In `config.json` of users: never rename.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HardwareKeyMode::SecureEnclave => "secure_enclave",
+            HardwareKeyMode::KeychainFallback => "keychain_fallback",
+            HardwareKeyMode::Tpm => "tpm",
+            HardwareKeyMode::DpapiFallback => "dpapi_fallback",
+        }
+    }
+}
+
+/// A P-256 ECDH key the private part of which never leaves the platform (or, in fallback mode, the key store).
 /// Public key: SEC1 uncompressed, 65 bytes. ECDH result: raw X coordinate, 32 bytes.
 pub trait HardwareKey: Send + Sync {
     fn mode(&self) -> HardwareKeyMode;
@@ -56,7 +80,7 @@ pub trait BiometricKey: Send + Sync {
     fn cancel(&self, prompt: u64);
 }
 
-/// Asks the owner of this computer to prove it: Touch ID or the login password.
+/// Asks the owner of this computer to prove it, see `words::OWNER_PROOF`.
 pub trait OwnerCheck: Send + Sync {
     /// Shows the system dialog ("Unseal is trying to <reason>") and blocks until it is answered.
     fn confirm(&self, reason: &str) -> Result<(), PlatformError>;

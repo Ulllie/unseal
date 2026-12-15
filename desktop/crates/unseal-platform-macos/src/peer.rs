@@ -15,6 +15,9 @@ const THIRD_PARTY_APP: &str = "anchor apple generic and (certificate leaf[field.
 /// Team ids of the browsers Unseal installs its manifest for: Chrome, Firefox, Zen, Helium.
 const BROWSER_TEAMS: [&str; 4] = ["EQHXZ8M8AV", "43AQ936H96", "9V5K9TP787", "S4Q33XPHB4"];
 
+/// The socket of the connection.
+pub type Peer = RawFd;
+
 fn err(s: impl Into<String>) -> PlatformError {
     PlatformError::Other(s.into())
 }
@@ -65,7 +68,7 @@ fn app_name(exe: &Path) -> String {
 /// Name of the browser behind a connection to the agent. The peer must be `host` (our native messaging
 /// host) with an intact signature, started by an app with a valid Developer ID signature.
 /// `any_parent`: dev only, skips the check of the browser itself.
-pub fn browser_behind(sock: RawFd, host: &Path, any_parent: bool) -> Result<String, PlatformError> {
+pub fn browser_behind(sock: Peer, host: &Path, any_parent: bool) -> Result<String, PlatformError> {
     let token = audit_token(sock)?;
     let pid = token[5] as i32;
     let exe = exe_of(pid)?;

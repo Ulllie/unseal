@@ -1,17 +1,18 @@
 # Unseal
 
-Unlock the Bitwarden browser extension on a Mac with Touch ID, or with the Face ID or fingerprint of your phone.
+Unlock the Bitwarden browser extension on a Mac with Touch ID, or on a Mac or a Windows PC with the Face ID or
+fingerprint of your phone. Windows Hello is in development.
 
-To the extension Unseal looks like Bitwarden Desktop. There is no cloud and no server: the Mac and the phone talk
-directly over the local network. The phone never receives your Bitwarden key, and with a phone as the way to unlock the
-Mac cannot open the saved key without it.
+To the extension Unseal looks like Bitwarden Desktop. There is no cloud and no server: the computer and the phone
+talk directly over the local network. The phone never receives your Bitwarden key, and with a phone as the way to unlock
+the computer cannot open the saved key without it.
 
 ```
  browser extension
         │ native messaging
  unseal-nm-host            relay started by the browser, sees only encrypted messages
-        │ Unix socket
- unseal-agent              menu bar app: decides, asks, decrypts
+        │ Unix socket, named pipe on Windows
+ unseal-agent              app in the menu bar or system tray: decides, asks, decrypts
         │ TCP on the local network, Noise
  phone app                 Face ID or fingerprint → returns one share of the key
 ```
@@ -20,16 +21,17 @@ Mac cannot open the saved key without it.
 
 | Folder | What | Language |
 |---|---|---|
-| [`protocol/`](protocol) | The protocol between Mac and phone, without input and output. Used by all three apps | Rust |
-| [`desktop/`](desktop) | The Mac app | Rust, a little Swift |
+| [`protocol/`](protocol) | The protocol between computer and phone, without input and output. Used by all three apps | Rust |
+| [`desktop/`](desktop) | The app for macOS and Windows, one window for both | Rust, Slint, a little Swift |
 | [`mobile/`](mobile) | The iPhone and Android app: shared screens, native logic | Flutter, Swift, Kotlin |
 | [`branding/`](branding) | Draws the icons of all apps | Swift |
 | [`docs/architecture.md`](docs/architecture.md) | How an unlock works, the words used in the code, names that must not change | |
 
 **Start with [docs/architecture.md](docs/architecture.md).** Then, depending on what you came for:
 
-- the Mac app: `desktop/apps/unseal-agent/src/main.rs` wires everything together;
-- what decides about a request on the Mac: `desktop/crates/unseal-core/src/coordinator.rs`;
+- the desktop app: `desktop/apps/unseal-agent/src/main.rs` wires everything together;
+- what decides about a request on the computer: `desktop/crates/unseal-core/src/coordinator.rs`;
+- its window: `desktop/apps/unseal-agent/ui/setup.slint`, the texts in `src/ui/screen.rs` and `src/ui/choice.rs`;
 - the screens of the phone: `mobile/lib/home/home_screen.dart`;
 - what decides on the phone: `AppController`, once in Swift and once in Kotlin;
 - the border between screens and native code: `mobile/packages/unseal_native/pigeons/messages.dart`.
@@ -47,8 +49,8 @@ scripts/e2e-extension.sh          # only the way from the extension to the agent
 packaging/macos/build-app.sh      # target/Unseal.app
 ```
 
-Put `Unseal.app` into `/Applications`. The browsers find it through a manifest. There is no button for that yet, only a
-command, which shows what it would do until you add `--write`:
+Put `Unseal.app` into `/Applications`. The browsers find it through a manifest. Unseal offers to install it during the
+set-up. The command for the same shows what it would do until you add `--write`:
 
 ```bash
 /Applications/Unseal.app/Contents/MacOS/unseal-agent manifests install
@@ -56,6 +58,21 @@ command, which shows what it would do until you add `--write`:
 
 The test `a_prepared_item_is_not_reused` touches an item of another program in your Keychain on purpose, so macOS may ask
 for permission and wait. Without it: `cargo test --workspace -- --skip a_prepared_item_is_not_reused`.
+
+`cargo run -p unseal-agent --features insecure-dev -- --insecure-file-store --insecure-fake-touch-id --ui-shots DIR`
+writes every screen as a picture; set `UNSEAL_DATA_DIR` to an empty folder first.
+
+### Windows app
+
+Built on a Mac or Linux. Needs `brew install mingw-w64 makensis` and `rustup target add x86_64-pc-windows-gnu`. In `desktop/`:
+
+```bash
+packaging/windows/build-setup.sh  # target/Unseal-Setup.exe, not signed
+```
+
+The installer puts the program into `C:\Program Files\Unseal`, lets the phone through Windows Firewall and adds Unseal to
+the Start menu and to the list of installed apps. Run a newer one to update. Keys and settings of a user are in
+`%LOCALAPPDATA%\Unseal`, with the log `unseal.log`.
 
 ### Phone app
 
@@ -101,4 +118,5 @@ They are in git, so nobody has to generate them to build. Never edit them by han
 
 ## Licence
 
-[GPL-3.0-only](LICENSE), required by Bitwarden's IPC library, which the Mac app uses.
+[GPL-3.0-only](LICENSE), required by Bitwarden's IPC library, which the desktop app uses. The window is made with
+[Slint](https://slint.dev), also under the GPL.

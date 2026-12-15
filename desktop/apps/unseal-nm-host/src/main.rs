@@ -1,25 +1,59 @@
-//! Thin relay: browser stdio (Native Messaging) <-> agent UDS. No crypto, no Noise, no tokio.
+//! Thin relay: browser stdio (Native Messaging) <-> agent socket. No crypto, no Noise, no tokio.
 //!
 //! Must send `{"command":"connected"}` within 5 s of spawn (extension timeout), so agent launch is
 //! limited to ~3 s. The host exits when either side closes.
 use std::io::{self, Write};
-use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use unseal_localipc as lipc;
 
-fn connect_or_launch() -> io::Result<UnixStream> {
-    let path = lipc::socket_path();
-    if let Ok(s) = UnixStream::connect(&path) {
-        return Ok(s);
-    }
-    // Launch the agent via LaunchServices (UNSEAL_AGENT_APP, else /Applications/Unseal.app).
+/// Starts the agent this host belongs to. `UNSEAL_AGENT_APP` overrides the app on a Mac (dev).
+#[cfg(target_os = "macos")]
+fn launch_agent() {
     let app = std::env::var("UNSEAL_AGENT_APP").unwrap_or_else(|_| "/Applications/Unseal.app".into());
     let _ = Command::new("/usr/bin/open").args(["-g", "-a", &app]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn launch_agent() {
+    let Ok(me) = std::env::current_exe() else { return };
+    let mut agent = Command::new(me.with_file_name(format!("unseal-agent{}", std::env::consts::EXE_SUFFIX)));
+    // nobody has asked for a window
+    agent.arg("--background").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::{
+            Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT},
+            System::{
+                Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
+                Threading::{CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS},
+            },
+        };
+        // the agent must not keep the pipes of the browser open after this host has ended
+        for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: changes a flag of a handle of this process; a missing one is only an error code.
+            unsafe { SetHandleInformation(GetStdHandle(h), HANDLE_FLAG_INHERIT, 0) };
+        }
+        // browsers end everything in the job of the host together with it
+        agent.creation_flags(CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS);
+        if agent.spawn().is_ok() {
+            return;
+        }
+        agent.creation_flags(DETACHED_PROCESS);
+    }
+    let _ = agent.spawn();
+}
+
+fn connect_or_launch() -> io::Result<(lipc::Reader, lipc::Writer)> {
+    if let Ok(s) = lipc::connect(lipc::Endpoint::Browser) {
+        return Ok(s);
+    }
+    launch_agent();
     let deadline = Instant::now() + Duration::from_millis(3000);
     loop {
-        match UnixStream::connect(&path) {
+        match lipc::connect(lipc::Endpoint::Browser) {
             Ok(s) => return Ok(s),
             Err(e) if Instant::now() >= deadline => return Err(e),
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
@@ -29,18 +63,15 @@ fn connect_or_launch() -> io::Result<UnixStream> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let ppid = std::os::unix::process::parent_id();
-    let sock = match connect_or_launch() {
+    let (mut rd, mut wr) = match connect_or_launch() {
         Ok(s) => s,
         Err(e) => {
             eprintln!("unseal-nm-host: agent unreachable: {e}");
             std::process::exit(1);
         }
     };
-    let mut rd = sock.try_clone().expect("clone");
-    let mut wr = sock;
 
-    let hello = serde_json::to_vec(&lipc::Hello { args, ppid }).unwrap();
+    let hello = serde_json::to_vec(&lipc::Hello { args }).unwrap();
     if lipc::write_frame(&mut wr, &hello).is_err() {
         std::process::exit(1);
     }

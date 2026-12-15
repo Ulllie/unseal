@@ -1,9 +1,12 @@
 [package]
 name = "unseal-localipc"
-description = "Framing and handshake between unseal-nm-host and the agent over a Unix domain socket (std only)"
+description = "Framing and handshake between unseal-nm-host and the agent over a local socket or named pipe"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 serde.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }

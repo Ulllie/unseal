@@ -1,4 +1,5 @@
-//! Installer for `com.8bit.bitwarden.json` in browser NativeMessagingHosts directories.
+//! Tells browsers about Unseal: installs the manifest `com.8bit.bitwarden`. On a Mac browsers look for it in their
+//! NativeMessagingHosts folder, on Windows a registry key of the browser says where it is.
 //!
 //! Safety rules: `plan()` never touches disk. `install()` takes a *foreign* manifest (e.g. Bitwarden
 //! Desktop) into a backup first and records it in `state.json`; `rollback()` restores it. Nothing
@@ -36,8 +37,51 @@ pub struct Target {
     pub id: &'static str,
     pub name: &'static str,
     pub family: Family,
-    /// the NativeMessagingHosts directory
+    /// The folder of our manifest. Without `key` it is the NativeMessagingHosts folder of the browser.
     pub dir: PathBuf,
+    /// Windows: the key under HKEY_CURRENT_USER whose default value is the path of the manifest.
+    pub key: Option<String>,
+}
+
+impl Target {
+    /// Where the browser looks, for people.
+    pub fn place(&self) -> String {
+        self.key.as_ref().map_or_else(|| file_of(self).display().to_string(), |k| format!("HKCU\\{k}"))
+    }
+    /// The manifest the browser would use now.
+    fn current(&self) -> Option<PathBuf> {
+        match &self.key {
+            Some(k) => registry::get(k),
+            None => Some(file_of(self)).filter(|f| f.exists()),
+        }
+    }
+}
+
+/// The browsers of this system. `own_dir`: a folder of Unseal, for systems where its manifests are there.
+pub fn targets(own_dir: &Path) -> Vec<Target> {
+    if cfg!(windows) {
+        return windows_targets(own_dir);
+    }
+    macos_targets(&std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default())
+}
+
+/// Firefox and its forks (Zen) share a key. Chromium stands for browsers that have kept its name there.
+pub fn windows_targets(own_dir: &Path) -> Vec<Target> {
+    let t = |id, name, family, vendor: &str| Target {
+        id,
+        name,
+        family,
+        dir: own_dir.join(if family == Family::Firefox { "firefox" } else { "chromium" }),
+        key: Some(format!("Software\\{vendor}\\NativeMessagingHosts\\{HOST_NAME}")),
+    };
+    vec![
+        t("chrome", "Google Chrome", Family::Chromium, "Google\\Chrome"),
+        t("edge", "Microsoft Edge", Family::Chromium, "Microsoft\\Edge"),
+        t("brave", "Brave", Family::Chromium, "BraveSoftware\\Brave-Browser"),
+        t("vivaldi", "Vivaldi", Family::Chromium, "Vivaldi"),
+        t("chromium", "Chromium", Family::Chromium, "Chromium"),
+        t("firefox", "Firefox, Zen", Family::Firefox, "Mozilla"),
+    ]
 }
 
 /// Known macOS targets under `home` (tests pass a temp dir). Zen reads the Mozilla directory
@@ -45,10 +89,10 @@ pub struct Target {
 pub fn macos_targets(home: &Path) -> Vec<Target> {
     let a = home.join("Library/Application Support");
     vec![
-        Target { id: "chrome", name: "Google Chrome", family: Family::Chromium, dir: a.join("Google/Chrome/NativeMessagingHosts") },
-        Target { id: "helium", name: "Helium", family: Family::Chromium, dir: a.join("net.imput.helium/NativeMessagingHosts") },
-        Target { id: "firefox", name: "Firefox", family: Family::Firefox, dir: a.join("Mozilla/NativeMessagingHosts") },
-        Target { id: "zen", name: "Zen (uses the Mozilla directory)", family: Family::Firefox, dir: a.join("Mozilla/NativeMessagingHosts") },
+        Target { id: "chrome", name: "Google Chrome", family: Family::Chromium, dir: a.join("Google/Chrome/NativeMessagingHosts"), key: None },
+        Target { id: "helium", name: "Helium", family: Family::Chromium, dir: a.join("net.imput.helium/NativeMessagingHosts"), key: None },
+        Target { id: "firefox", name: "Firefox", family: Family::Firefox, dir: a.join("Mozilla/NativeMessagingHosts"), key: None },
+        Target { id: "zen", name: "Zen (uses the Mozilla directory)", family: Family::Firefox, dir: a.join("Mozilla/NativeMessagingHosts"), key: None },
     ]
 }
 
@@ -80,7 +124,8 @@ pub fn file_of(t: &Target) -> PathBuf {
 }
 
 pub fn inspect(t: &Target, host_path: &Path) -> State {
-    match std::fs::read(file_of(t)) {
+    let Some(file) = t.current() else { return State::Missing };
+    match std::fs::read(file) {
         Err(_) => State::Missing,
         Ok(b) => match serde_json::from_slice::<serde_json::Value>(&b) {
             Ok(v) => {
@@ -97,6 +142,22 @@ pub fn inspect(t: &Target, host_path: &Path) -> State {
     }
 }
 
+/// The host in our own manifest; `None` if there is none or it is someone else's.
+fn our_host(t: &Target) -> Option<PathBuf> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(t.current()?).ok()?).ok()?;
+    (v["description"] == DESCRIPTION).then(|| v["path"].as_str().unwrap_or_default().into())
+}
+
+/// Is it our manifest, but for a host that is no longer there?
+pub fn points_to_missing_host(t: &Target) -> bool {
+    our_host(t).is_some_and(|p| !p.exists())
+}
+
+/// Is it our manifest, but for another copy of Unseal?
+pub fn points_elsewhere(t: &Target, host_path: &Path) -> bool {
+    our_host(t).is_some_and(|p| p != host_path)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Create,
@@ -108,10 +169,10 @@ pub enum Action {
 /// What `install` would do. Pure inspection.
 pub fn plan(targets: &[Target], host_path: &Path) -> Vec<(Target, Action)> {
     // Firefox and Zen share a file: plan it once
-    let mut seen: Vec<PathBuf> = vec![];
+    let mut seen: Vec<String> = vec![];
     let mut out = vec![];
     for t in targets {
-        let f = file_of(t);
+        let f = t.place();
         if seen.contains(&f) {
             continue;
         }
@@ -135,7 +196,10 @@ struct StateFile {
 #[derive(Serialize, Deserialize, Clone)]
 struct Entry {
     manifest: PathBuf,
+    /// The original: a copy of the file, or on Windows the file itself, which stays where it is.
     backup: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 /// Only a missing file means "nothing changed yet". Going on without the state would lose the way back.
@@ -171,21 +235,29 @@ pub fn install(targets: &[Target], host_path: &Path, backup_dir: &Path, overwrit
         let f = file_of(&t);
         let mut backup = None;
         if matches!(action, Action::BackupForeignThenReplace { .. }) {
-            std::fs::create_dir_all(backup_dir.join(t.id))?;
-            let b = backup_dir.join(t.id).join(format!("{HOST_NAME}.json.orig"));
-            replace_file(&b, &std::fs::read(&f)?)?;
-            backup = Some(b);
+            backup = match &t.key {
+                Some(k) => registry::get(k),
+                None => {
+                    std::fs::create_dir_all(backup_dir.join(t.id))?;
+                    let b = backup_dir.join(t.id).join(format!("{HOST_NAME}.json.orig"));
+                    replace_file(&b, &std::fs::read(&f)?)?;
+                    Some(b)
+                }
+            };
         }
         // Recorded before the file is touched: if anything fails from here on, `rollback` knows about it.
-        match st.entries.iter_mut().find(|e| e.manifest == f) {
+        match st.entries.iter_mut().find(|e| e.manifest == f && e.key == t.key) {
             Some(e) if backup.is_some() => e.backup = backup,
             Some(_) => {}
-            None => st.entries.push(Entry { manifest: f.clone(), backup }),
+            None => st.entries.push(Entry { manifest: f.clone(), backup, key: t.key.clone() }),
         }
         save_state(backup_dir, &st)?;
         if action != Action::Nothing {
             std::fs::create_dir_all(&t.dir)?;
             replace_file(&f, manifest_json(t.family, host_path).as_bytes())?;
+            if let Some(k) = &t.key {
+                registry::set(k, &f)?;
+            }
         }
         done.push((t.id.to_string(), action));
     }
@@ -202,6 +274,24 @@ pub fn rollback(backup_dir: &Path) -> Result<usize, ManifestError> {
     let mut st = load_state(backup_dir)?;
     let (mut n, mut failed) = (0, None);
     st.entries.retain(|e| {
+        if let Some(k) = &e.key {
+            // ours only if the browser still comes to our manifest
+            let r = match &e.backup {
+                _ if registry::get(k).as_ref() != Some(&e.manifest) => return false,
+                Some(theirs) => registry::set(k, theirs),
+                None => registry::remove(k),
+            };
+            return match r {
+                Ok(()) => {
+                    n += 1;
+                    false
+                }
+                Err(err) => {
+                    failed = Some(err);
+                    true
+                }
+            };
+        }
         if e.manifest.exists() && !is_ours(&e.manifest) {
             return false;
         }
@@ -223,6 +313,56 @@ pub fn rollback(backup_dir: &Path) -> Result<usize, ManifestError> {
     });
     save_state(backup_dir, &st)?;
     failed.map_or(Ok(n), Err)
+}
+
+/// The default values of keys under HKEY_CURRENT_USER.
+#[cfg(windows)]
+mod registry {
+    use std::path::{Path, PathBuf};
+
+    use windows_registry::CURRENT_USER;
+
+    use super::ManifestError;
+
+    fn err(e: impl std::fmt::Display) -> ManifestError {
+        ManifestError::Io(e.to_string())
+    }
+
+    pub fn get(key: &str) -> Option<PathBuf> {
+        CURRENT_USER.open(key).and_then(|k| k.get_string("")).ok().map(PathBuf::from)
+    }
+    pub fn set(key: &str, value: &Path) -> Result<(), ManifestError> {
+        CURRENT_USER.create(key).and_then(|k| k.set_string("", value.to_string_lossy())).map_err(err)
+    }
+    pub fn remove(key: &str) -> Result<(), ManifestError> {
+        CURRENT_USER.remove_tree(key).map_err(err)
+    }
+}
+
+/// Other systems have no registry; the tests of the Windows side run with this one.
+#[cfg(not(windows))]
+mod registry {
+    use std::{
+        cell::RefCell,
+        collections::HashMap,
+        path::{Path, PathBuf},
+    };
+
+    use super::ManifestError;
+
+    thread_local! { static KEYS: RefCell<HashMap<String, PathBuf>> = RefCell::default(); }
+
+    pub fn get(key: &str) -> Option<PathBuf> {
+        KEYS.with(|k| k.borrow().get(key).cloned())
+    }
+    pub fn set(key: &str, value: &Path) -> Result<(), ManifestError> {
+        KEYS.with(|k| k.borrow_mut().insert(key.into(), value.into()));
+        Ok(())
+    }
+    pub fn remove(key: &str) -> Result<(), ManifestError> {
+        KEYS.with(|k| k.borrow_mut().remove(key));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +428,35 @@ mod tests {
 
         std::fs::write(backups.join("state.json"), "{").unwrap();
         assert!(install(&targets, new, &backups, true).is_err(), "a damaged record is not overwritten");
+        std::fs::remove_dir_all(home).ok();
+    }
+
+    #[test]
+    fn the_registry_of_windows() {
+        let home = tmp();
+        let host = home.join("unseal-nm-host.exe");
+        std::fs::write(&host, "x").unwrap();
+        let targets = windows_targets(&home.join("manifests"));
+        let theirs = home.join("bitwarden-chrome.json");
+        std::fs::write(&theirs, r#"{"name":"com.8bit.bitwarden","path":"C:\\Bitwarden\\desktop_proxy.exe"}"#).unwrap();
+        let key = |i: usize| targets[i].key.clone().unwrap();
+        registry::set(&key(0), &theirs).unwrap();
+        let backups = home.join("backups");
+        assert_eq!(plan(&targets, &host).len(), targets.len(), "one key per browser, though they share a file");
+        assert!(install(&targets, &host, &backups, false).is_err(), "foreign needs confirmation");
+        install(&targets, &host, &backups, true).unwrap();
+        install(&targets, &host, &backups, true).unwrap();
+        assert!(targets.iter().all(|t| inspect(t, &host) == State::Ours && !points_to_missing_host(t)));
+        let json = |t: &Target| std::fs::read_to_string(t.current().unwrap()).unwrap();
+        assert!(json(&targets[1]).contains("allowed_origins") && json(&targets[5]).contains("allowed_extensions"));
+        std::fs::remove_file(&host).unwrap();
+        assert!(points_to_missing_host(&targets[0]), "the folder of Unseal has moved");
+        let other = home.join("installed.exe");
+        assert!(points_elsewhere(&targets[0], &other) && !points_elsewhere(&targets[0], &host));
+        // Bitwarden Desktop has taken Edge back meanwhile
+        registry::set(&key(1), &theirs).unwrap();
+        rollback(&backups).unwrap();
+        assert_eq!((registry::get(&key(0)), registry::get(&key(1)), registry::get(&key(2))), (Some(theirs.clone()), Some(theirs), None));
         std::fs::remove_dir_all(home).ok();
     }
 }

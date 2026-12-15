@@ -7,6 +7,7 @@ use std::{
 use unseal_bw::{BiometricsProvider, BiometricsStatus, RequestCtx, SyncEvent, SyncState};
 use unseal_core::{short_account, ApproverKind, Enrollment, NewHolder, PhoneKind, StatusKind, Storage, UnlockCoordinator};
 use unseal_phone::{PairingControl, PairingSession, PhoneService};
+use unseal_platform::words::{BIOMETRICS, COMPUTER};
 use zeroize::Zeroizing;
 
 pub struct Agent {
@@ -29,7 +30,7 @@ impl Agent {
     pub fn status_line(&self) -> String {
         let method = match self.storage.method() {
             None => return "choose how to unlock to finish setup".into(),
-            Some(ApproverKind::LocalBiometric) => "Touch ID".to_string(),
+            Some(ApproverKind::LocalBiometric) => BIOMETRICS.to_string(),
             Some(ApproverKind::Phone) => match self.storage.load_pairing() {
                 Ok(Some(p)) => format!("phone \"{}\"", p.name),
                 _ => return "the paired phone cannot be read".into(),
@@ -53,7 +54,7 @@ impl Agent {
     }
 
     pub fn about(&self) -> String {
-        format!("Unseal {} | Mac key binding: {} | secrets: {} | license GPL-3.0-only", env!("CARGO_PKG_VERSION"), self.hw_description, self.store_description)
+        format!("Unseal {} | {COMPUTER} key binding: {} | secrets: {} | license GPL-3.0-only", env!("CARGO_PKG_VERSION"), self.hw_description, self.store_description)
     }
 
     pub async fn start_pairing(&self) -> Result<PairingSession, String> {
@@ -64,9 +65,9 @@ impl Agent {
         Ok(s)
     }
 
-    /// Use Touch ID from now on. Asks for approval, see `UnlockCoordinator::change_holder`.
-    pub async fn choose_touch_id(&self) -> Result<(), String> {
-        self.coordinator.change_holder(NewHolder::TouchId).await
+    /// Use the biometrics of this computer from now on. Asks for approval, see `UnlockCoordinator::change_holder`.
+    pub async fn choose_biometrics(&self) -> Result<(), String> {
+        self.coordinator.change_holder(NewHolder::Biometrics).await
     }
 
     /// Back to the phone that is already paired.

@@ -85,10 +85,10 @@ async fn switching_between_phone_and_touch_id() {
     let offer = || coord.offer_key("user-1", KEY.to_string().into(), "B");
 
     // the first choice needs the owner of this Mac
-    assert!(coord.change_holder(NewHolder::TouchId).await.is_err());
+    assert!(coord.change_holder(NewHolder::Biometrics).await.is_err());
     assert_eq!(storage.method(), None);
     owner.set(true);
-    coord.change_holder(NewHolder::TouchId).await.unwrap();
+    coord.change_holder(NewHolder::Biometrics).await.unwrap();
     assert_eq!(owner.asked().len(), 2);
     offer();
     coord.accept_offer("user-1").await.unwrap();
@@ -98,7 +98,7 @@ async fn switching_between_phone_and_touch_id() {
     let mut phone = SimPhone::new("Sim");
     let (r, events) = pair(&svc, &coord, &mut phone).await;
     assert!(r.unwrap_err().contains("rejected"));
-    assert!(matches!(&events[..], [.., PairingEvent::Approving { on_mac: false, .. }, PairingEvent::Failed(_)]), "{events:?}");
+    assert!(matches!(&events[..], [.., PairingEvent::Approving { by_owner: false, .. }, PairingEvent::Failed(_)]), "{events:?}");
     assert!(owner.asked().is_empty());
     assert_eq!((storage.method(), kinds(&storage, "user-1")), (Some(ApproverKind::LocalBiometric), vec!["local_bio".to_string()]));
     assert!(storage.load_pairing().unwrap().is_none());
@@ -106,13 +106,13 @@ async fn switching_between_phone_and_touch_id() {
     // with the finger the key moves at once, and the prompt names the phone
     set(true);
     pair(&svc, &coord, &mut phone).await.0.unwrap();
-    assert_eq!(touch.0.lock().unwrap().prompts.last().unwrap(), "let iPhone \u{201c}Sim\u{201d} unlock Bitwarden (account user-1) instead of Touch ID");
+    assert_eq!(touch.0.lock().unwrap().prompts.last().unwrap(), &format!("let iPhone \u{201c}Sim\u{201d} unlock Bitwarden (account user-1) instead of {BIOMETRICS}"));
     assert_eq!((storage.method(), kinds(&storage, "user-1")), (Some(ApproverKind::Phone), vec!["phone".to_string()]));
 
     // and back, approved by the phone; a connected account needs no question afterwards
     let desktop = unseal_core::hex(&storage.identity("x").unwrap().desktop_id);
     let c = coord.clone();
-    let t = tokio::spawn(async move { c.change_holder(NewHolder::TouchId).await });
+    let t = tokio::spawn(async move { c.change_holder(NewHolder::Biometrics).await });
     let addr = wait_port(&svc).await;
     assert_eq!(phone.unlock(&desktop, addr, true, Duration::from_secs(2)).await.unwrap(), ["ok"]);
     t.await.unwrap().unwrap();
@@ -125,7 +125,7 @@ async fn switching_between_phone_and_touch_id() {
     owner.asked();
     let (r, events) = pair(&svc, &coord, &mut phone).await;
     r.unwrap();
-    assert!(events.iter().any(|e| matches!(e, PairingEvent::Approving { on_mac: true, .. })));
+    assert!(events.iter().any(|e| matches!(e, PairingEvent::Approving { by_owner: true, .. })));
     assert_eq!(owner.asked().len(), 1);
     assert_eq!(kinds(&storage, "user-1"), ["phone"]);
 
@@ -141,7 +141,7 @@ async fn a_key_never_moves_silently() {
     let (storage, touch, coord, _svc, owner, _d) = touch_setup_with(true);
     touch.0.lock().unwrap().answer = Some(true);
     let offer = || coord.offer_key("user-1", KEY.to_string().into(), "B");
-    coord.change_holder(NewHolder::TouchId).await.unwrap();
+    coord.change_holder(NewHolder::Biometrics).await.unwrap();
     offer();
     coord.accept_offer("user-1").await.unwrap();
 
@@ -152,7 +152,7 @@ async fn a_key_never_moves_silently() {
     assert_eq!(kinds(&storage, "user-1"), ["local_bio"], "an unlock does not hand the key over");
     coord.reset_offers();
     assert_eq!(offer(), Enrollment::Offered);
-    assert_eq!(coord.pending_offer().unwrap().reason, OfferReason::OtherHolder("Touch ID".into()));
+    assert_eq!(coord.pending_offer().unwrap().reason, OfferReason::OtherHolder(BIOMETRICS.into()));
     owner.set(false);
     owner.asked();
     assert!(coord.accept_offer("user-1").await.is_err());
@@ -165,7 +165,7 @@ async fn a_key_never_moves_silently() {
 async fn a_changed_account_key_is_offered() {
     let (storage, touch, coord, _svc, _d) = touch_setup();
     touch.0.lock().unwrap().answer = Some(true);
-    coord.change_holder(NewHolder::TouchId).await.unwrap();
+    coord.change_holder(NewHolder::Biometrics).await.unwrap();
     let offer = |key: &str| coord.offer_key("user-1", key.to_string().into(), "B");
     offer(KEY);
     coord.accept_offer("user-1").await.unwrap();

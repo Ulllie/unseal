@@ -7,7 +7,7 @@ use std::{
 use tokio::{sync::broadcast, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 use unseal_crypto::{Header, Recipient, Slot, VaultBlob};
-use unseal_platform::OwnerCheck;
+use unseal_platform::{words::{BIOMETRICS, COMPUTER}, OwnerCheck};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -43,7 +43,7 @@ pub enum UnlockEvent {
 }
 
 /// An account waiting for the user's consent. Holds only the already wrapped (encrypted) blob, in
-/// memory: opening it needs the phone or Touch ID, so the open key never waits for the user's answer.
+/// memory: opening it needs the phone or biometrics, so the open key never waits for the user's answer.
 struct Offer {
     user_id: String,
     browser: String,
@@ -59,7 +59,7 @@ pub enum OfferReason {
     New,
     /// Connected, and the same way to unlock stays; but the account has another encryption key now.
     KeyChanged,
-    /// Connected for Touch ID, but with other fingerprints than the present ones.
+    /// Connected for biometrics, but with other fingerprints than the present ones.
     FingerprintsChanged,
     /// Connected for another way to unlock (its name).
     OtherHolder(String),
@@ -76,7 +76,7 @@ pub struct PendingOffer {
 /// The way to unlock the user wants to change to.
 #[derive(Clone)]
 pub enum NewHolder {
-    TouchId,
+    Biometrics,
     /// The phone that is already paired.
     PairedPhone,
     /// A phone that has just proved itself by the code comparison; not saved yet.
@@ -87,7 +87,7 @@ pub enum NewHolder {
 #[derive(Clone, PartialEq)]
 enum KeyHolder {
     Phone { phone_id: Vec<u8>, p_unlock_pub: Vec<u8>, paired_at: u64 },
-    TouchId { m_bio_pub: Vec<u8> },
+    Biometrics { m_bio_pub: Vec<u8> },
 }
 
 impl KeyHolder {
@@ -97,7 +97,7 @@ impl KeyHolder {
     fn holds(&self, s: &Slot) -> bool {
         match (self, &s.recipient) {
             (KeyHolder::Phone { phone_id, p_unlock_pub, .. }, Recipient::Phone { phone_id: id, p_unlock_pub: p, .. }) => phone_id == id && p_unlock_pub == p,
-            (KeyHolder::TouchId { m_bio_pub }, Recipient::LocalBio { m_bio_pub: p }) => m_bio_pub == p,
+            (KeyHolder::Biometrics { m_bio_pub }, Recipient::LocalBio { m_bio_pub: p }) => m_bio_pub == p,
             _ => false,
         }
     }
@@ -232,7 +232,7 @@ impl UnlockCoordinator {
                 _ => return Ok(Enrollment::Dropped),
             },
             Some(b) => match (&key_holder, &b.slots[0].recipient) {
-                (KeyHolder::TouchId { .. }, Recipient::LocalBio { .. }) => OfferReason::FingerprintsChanged,
+                (KeyHolder::Biometrics { .. }, Recipient::LocalBio { .. }) => OfferReason::FingerprintsChanged,
                 _ => OfferReason::OtherHolder(slot_holder(&b.slots[0])),
             },
         };
@@ -254,7 +254,7 @@ impl UnlockCoordinator {
     }
 
     /// The user agreed: save the offered account. `user_id` is the account the user was shown.
-    /// If that takes the key away from another way to unlock, the owner of this Mac has to confirm it.
+    /// If that takes the key away from another way to unlock, the owner of this computer has to confirm it.
     pub async fn accept_offer(&self, user_id: &str) -> Result<(), String> {
         let offer = {
             let mut st = self.state.lock().unwrap();
@@ -298,7 +298,7 @@ impl UnlockCoordinator {
                 let p = self.storage.load_pairing().map_err(|e| e.to_string())?;
                 p.map(|p| KeyHolder::Phone { phone_id: p.phone_id, p_unlock_pub: p.p_unlock_pub, paired_at: p.paired_at })
             }
-            Some(ApproverKind::LocalBiometric) => self.storage.bio_ensure().map_err(|e| e.to_string())?.map(|m_bio_pub| KeyHolder::TouchId { m_bio_pub }),
+            Some(ApproverKind::LocalBiometric) => self.storage.bio_ensure().map_err(|e| e.to_string())?.map(|m_bio_pub| KeyHolder::Biometrics { m_bio_pub }),
             None => None,
         })
     }
@@ -316,7 +316,7 @@ impl UnlockCoordinator {
                 let (_h, m_pub) = self.storage.m_se().map_err(|e| e.to_string())?;
                 unseal_crypto::wrap_phone_slot(&blob.header, phone_id, p_unlock_pub, &m_pub, key.as_bytes())
             }
-            KeyHolder::TouchId { m_bio_pub } => unseal_crypto::wrap_bio_slot(&blob.header, m_bio_pub, key.as_bytes()),
+            KeyHolder::Biometrics { m_bio_pub } => unseal_crypto::wrap_bio_slot(&blob.header, m_bio_pub, key.as_bytes()),
         }
         .map_err(|e| e.to_string())?;
         blob.remove_kind(unseal_crypto::KIND_PHONE);
@@ -330,7 +330,7 @@ impl UnlockCoordinator {
 
     fn holder_name(&self, h: &KeyHolder) -> String {
         match h {
-            KeyHolder::TouchId { .. } => "Touch ID".into(),
+            KeyHolder::Biometrics { .. } => BIOMETRICS.into(),
             KeyHolder::Phone { .. } => self.storage.load_pairing().ok().flatten().map(|p| p.label()).unwrap_or_else(|| "the phone".into()),
         }
     }
@@ -350,7 +350,7 @@ impl UnlockCoordinator {
 
     fn holder_of(&self, new: &NewHolder) -> Result<KeyHolder, String> {
         Ok(match new {
-            NewHolder::TouchId => KeyHolder::TouchId { m_bio_pub: self.storage.bio_ensure().map_err(|e| e.to_string())?.ok_or("Touch ID is not available right now")? },
+            NewHolder::Biometrics => KeyHolder::Biometrics { m_bio_pub: self.storage.bio_ensure().map_err(|e| e.to_string())?.ok_or_else(|| format!("{BIOMETRICS} is not available right now"))? },
             NewHolder::PairedPhone => KeyHolder::of_phone(&self.storage.load_pairing().map_err(|e| e.to_string())?.ok_or("no phone paired")?),
             NewHolder::Phone(p) => KeyHolder::of_phone(p),
         })
@@ -361,14 +361,14 @@ impl UnlockCoordinator {
         Ok(self.connected_blobs()?.into_iter().filter(|b| !b.slots.iter().any(|s| holder.holds(s))).collect())
     }
 
-    /// Will `change_holder` ask the present way to unlock (`true`) or the owner of this Mac (`false`)?
+    /// Will `change_holder` ask the present way to unlock (`true`) or the owner of this computer (`false`)?
     pub fn asks_present_holder(&self, new: &NewHolder) -> bool {
         self.holder_of(new).and_then(|h| self.held_by_others(&h)).is_ok_and(|b| !b.is_empty())
     }
 
     /// Change the way to unlock. Every connected key is opened by its present holder, who is told the new
-    /// one by name, and is handed over at once. Without keys to hand over, the owner of this Mac confirms
-    /// (Touch ID or login password). Nothing changes unless all of it succeeds.
+    /// one by name, and is handed over at once. Without keys to hand over, the owner of this computer confirms
+    /// (`words::OWNER_PROOF`). Nothing changes unless all of it succeeds.
     pub async fn change_holder(&self, new: NewHolder) -> Result<(), String> {
         let _one = self.changing.try_lock().map_err(|_| "another change is still open")?;
         let holder = self.holder_of(&new)?;
@@ -378,7 +378,7 @@ impl UnlockCoordinator {
         };
         let moving = self.held_by_others(&holder)?;
         if moving.iter().any(|b| self.fingerprints_changed(b)) {
-            return Err("the fingerprints on this Mac have changed, so Touch ID cannot approve this. Unlock Bitwarden with your master password and answer the question of Unseal, or choose \u{201c}Turn off...\u{201d} in the Unseal menu and set Unseal up again".into());
+            return Err(format!("the fingerprints on this {COMPUTER} have changed, so {BIOMETRICS} cannot approve this. Unlock Bitwarden with your master password and answer the question of Unseal, or choose \u{201c}Turn off...\u{201d} in the Unseal menu and set Unseal up again"));
         }
         if moving.is_empty() {
             self.confirm_owner(format!("let {name} unlock Bitwarden")).await?;
@@ -396,7 +396,7 @@ impl UnlockCoordinator {
         }
         self.cancel_requests();
         match &new {
-            NewHolder::TouchId => self.storage.set_method(Some(ApproverKind::LocalBiometric)),
+            NewHolder::Biometrics => self.storage.set_method(Some(ApproverKind::LocalBiometric)),
             NewHolder::PairedPhone => {
                 if !self.storage.load_pairing().ok().flatten().is_some_and(|p| KeyHolder::of_phone(&p) == holder) {
                     return Err("the phone has been disconnected meanwhile".into());
@@ -585,7 +585,7 @@ pub fn short_account(user_id: &str) -> String {
 
 fn slot_holder(s: &Slot) -> String {
     match &s.recipient {
-        Recipient::LocalBio { .. } => "Touch ID".into(),
+        Recipient::LocalBio { .. } => BIOMETRICS.into(),
         Recipient::Phone { .. } => "another phone".into(),
         Recipient::Other(_) => "another way to unlock".into(),
     }

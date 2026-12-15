@@ -1,4 +1,4 @@
-//! `Approver` for Touch ID on this computer: the system prompt, then ECDH inside the Secure Enclave.
+//! `Approver` for the biometrics of this computer (Touch ID): the system prompt, then ECDH with the key it releases.
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -6,7 +6,7 @@ use std::sync::{
 
 use tokio_util::sync::CancellationToken;
 use unseal_crypto::{Recipient, Slot};
-use unseal_platform::{BiometricKey, BiometricState};
+use unseal_platform::{words::BIOMETRICS, BiometricKey, BiometricState};
 use zeroize::Zeroizing;
 
 use crate::{Approval, ApproveError, Approver, ApproverKind, Availability, Storage, UnlockRequest};
@@ -47,31 +47,31 @@ impl Approver for BiometricApprover {
             Err(e) => return Availability::Unavailable(e.to_string()),
         };
         if !chosen && !current {
-            return Availability::NotSetUp("Touch ID is not used".into());
+            return Availability::NotSetUp(format!("{BIOMETRICS} is not used"));
         }
         match self.key.state() {
             BiometricState::Ready => Availability::Ready,
-            BiometricState::NoSensor => Availability::Unavailable("no Touch ID sensor connected".into()),
+            BiometricState::NoSensor => Availability::Unavailable(format!("no {BIOMETRICS} sensor connected")),
             BiometricState::NotEnrolled => Availability::Unavailable("no fingerprints enrolled".into()),
-            BiometricState::Unavailable => Availability::Unavailable("Touch ID is unavailable right now".into()),
+            BiometricState::Unavailable => Availability::Unavailable(format!("{BIOMETRICS} is unavailable right now")),
         }
     }
 
     async fn approve(&self, req: &UnlockRequest, slot: &Slot, cancel: CancellationToken) -> Result<Approval, ApproveError> {
-        let Recipient::LocalBio { m_bio_pub } = &slot.recipient else { return Err(ApproveError::Other("not a Touch ID slot".into())) };
+        let Recipient::LocalBio { m_bio_pub } = &slot.recipient else { return Err(ApproveError::Other("not a biometric slot".into())) };
         let handle = self.storage.bio_handle(m_bio_pub).map_err(|e| ApproveError::Other(e.to_string()))?;
         let handle = handle.ok_or_else(|| ApproveError::Other("the fingerprints have changed".into()))?;
         let prompt = Prompt(self.key.clone(), NEXT_PROMPT.fetch_add(1, Ordering::Relaxed));
         let (key, id, e_pub) = (self.key.clone(), prompt.1, slot.e_pub.clone());
         // macOS shows it as "Unseal is trying to <reason>"
         let reason = match &req.change_to {
-            Some(to) => format!("let {to} unlock Bitwarden ({}) instead of Touch ID", req.account),
+            Some(to) => format!("let {to} unlock Bitwarden ({}) instead of {BIOMETRICS}", req.account),
             None => format!("unlock Bitwarden ({}) in {}", req.account, req.browser),
         };
         let work = tokio::task::spawn_blocking(move || key.ecdh(&handle, &e_pub, &reason, id));
         let z = tokio::select! {
             r = work => r.map_err(|e| ApproveError::Other(e.to_string()))?.map_err(|e| {
-                tracing::info!(reason = %e, "Touch ID was not confirmed");
+                tracing::info!(reason = %e, "biometrics not confirmed");
                 ApproveError::Denied
             })?,
             _ = cancel.cancelled() => return Err(ApproveError::Cancelled),

@@ -1,5 +1,6 @@
-//! What the setup window says: one `Screen` per step, with the texts and what its buttons do. No AppKit here.
+//! What the setup window says: one `Screen` per step, with the texts and what its buttons do. No drawing here.
 use unseal_core::{short_account, ApproverKind, OfferReason, PendingOffer};
+use unseal_platform::words::{BIOMETRICS, BIOMETRICS_STEP, COMPUTER, FINGERPRINT_SETTINGS, OWNER_PROOF, TRAY};
 
 use crate::agent::Agent;
 
@@ -11,6 +12,8 @@ pub(super) enum Action {
     CancelPairing,
     CancelChange,
     Connect(String),
+    /// Tell the browsers about Unseal, then go on with the guide.
+    ConnectBrowsers,
     NotNow(String),
     TurnOff,
     Close,
@@ -19,7 +22,7 @@ pub(super) enum Action {
 /// Contents of the setup window.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Screen {
-    /// Touch ID or phone: the whole window is `choose_method::view`, the other fields are unused.
+    /// Biometrics or phone: the window shows `choice::ChoiceView`, the other fields are unused.
     pub(super) choice: bool,
     /// The "unlock the extension" step: refreshed when a browser connects, replaced by the question.
     pub(super) guide: bool,
@@ -43,21 +46,21 @@ impl Screen {
 
     pub(super) fn switched(agent: &Agent) -> Self {
         let title = match agent.storage.method() {
-            Some(ApproverKind::LocalBiometric) => "Touch ID is on".to_string(),
+            Some(ApproverKind::LocalBiometric) => format!("{BIOMETRICS} is on"),
             _ => format!("{} is on", agent.phone_name()),
         };
         Self::new(title, "From now on only this unlocks Bitwarden here. The previous way no longer works.")
     }
 
-    /// Shown while the present way to unlock, or the owner of this Mac, approves the change.
-    pub(super) fn approving(agent: &Agent, what: &str, on_mac: bool) -> Self {
-        let how = match (!on_mac, agent.storage.method()) {
-            (true, Some(ApproverKind::LocalBiometric)) => "Approve it with Touch ID, the way you unlock now.".to_string(),
+    /// Shown while the present way to unlock, or the owner of this computer, approves the change.
+    pub(super) fn approving(agent: &Agent, what: &str, by_owner: bool) -> Self {
+        let how = match (!by_owner, agent.storage.method()) {
+            (true, Some(ApproverKind::LocalBiometric)) => format!("Approve it with {BIOMETRICS}, the way you unlock now."),
             (true, Some(ApproverKind::Phone)) => format!("Open Unseal on {} and approve it there, the way you unlock now.", agent.phone_name()),
-            _ => "Confirm with Touch ID or the password of this Mac.".to_string(),
+            _ => format!("Confirm with {OWNER_PROOF}."),
         };
         // the system dialog has its own Cancel
-        let secondary = (!on_mac).then_some(("Cancel", Action::CancelChange));
+        let secondary = (!by_owner).then_some(("Cancel", Action::CancelChange));
         Self { primary: None, secondary, ..Self::new(format!("Let {what} unlock Bitwarden?"), how) }
     }
 
@@ -65,16 +68,26 @@ impl Screen {
         Self {
             primary: Some(("Turn off", Action::TurnOff)),
             secondary: Some(("Cancel", Action::Close)),
-            ..Self::new("Turn off unlocking with Unseal?", "The saved keys on this Mac will be deleted and the phone will be disconnected. You can still unlock Bitwarden with your master password, and set Unseal up again at any time.")
+            ..Self::new("Turn off unlocking with Unseal?", format!("The saved keys on this {COMPUTER} will be deleted and the phone will be disconnected. You can still unlock Bitwarden with your master password, and set Unseal up again at any time."))
         }
     }
 
     pub(super) fn qr(data: String) -> Self {
-        Self { qr: Some(data), primary: None, secondary: Some(("Cancel", Action::CancelPairing)), ..Self::new("Pair your phone", "Open Unseal on your phone, add a Mac and scan this code.") }
+        Self { qr: Some(data), primary: None, secondary: Some(("Cancel", Action::CancelPairing)), ..Self::new("Pair your phone", format!("Open Unseal on your phone, add this {COMPUTER} and scan this code. The phone and the {COMPUTER} must be on the same Wi\u{2011}Fi.")) }
     }
 
     pub(super) fn compare(phone: &str, sas: &str) -> Self {
         Self { primary: Some(("Codes match", Action::ConfirmPairing(sas.into()))), secondary: Some(("Cancel", Action::CancelPairing)), ..Self::new(sas, format!("Does {phone} show the same code?\nConfirm on the phone as well.")) }
+    }
+
+    /// The step before the guide while no browser knows Unseal.
+    pub(super) fn browsers(foreign: bool) -> Self {
+        let other = if foreign { "\n\nAt the moment they work with the Bitwarden desktop app. Unseal takes its place; the app itself is not changed." } else { "" };
+        Self {
+            primary: Some(("Connect", Action::ConnectBrowsers)),
+            secondary: Some(("Later", Action::Close)),
+            ..Self::new("Connect your browsers?", format!("The Bitwarden extension has to know where Unseal is. This adds Unseal for the browsers on this {COMPUTER}.{other}\n\nRestart the browser afterwards."))
+        }
     }
 
     pub(super) fn guide(agent: &Agent, title: &str) -> Self {
@@ -96,19 +109,19 @@ impl Screen {
             format!("{account} in {}.\n\n{was} From now on it would take {needs}.\n\n{advice}", o.browser)
         };
         let (title, body, yes) = match &o.reason {
-            OfferReason::New => ("Connect this Bitwarden account?", format!("{account} in {}.\n\nIts key will be stored encrypted on this Mac. Opening it will take {needs}.", o.browser), "Connect"),
+            OfferReason::New => ("Connect this Bitwarden account?".to_string(), format!("{account} in {}.\n\nIts key will be stored encrypted on this {COMPUTER}. Opening it will take {needs}.", o.browser), "Connect"),
             OfferReason::KeyChanged => (
-                "Update the key of this account?",
+                "Update the key of this account?".to_string(),
                 format!("{account} in {}.\n\nIts encryption key is not the one saved here, so Unseal can no longer unlock it. This is normal after you have changed the encryption key in Bitwarden.\n\nIf you did not, choose \u{201c}Not now\u{201d}.", o.browser),
                 "Update",
             ),
             OfferReason::FingerprintsChanged => (
-                "The fingerprints on this Mac have changed",
-                other("It was connected with other fingerprints than the ones this Mac knows now.", "If you did not add or remove a fingerprint, choose \u{201c}Not now\u{201d} and check Touch ID in System Settings: anyone who knows the password of this Mac can add one."),
+                format!("The fingerprints on this {COMPUTER} have changed"),
+                other(&format!("It was connected with other fingerprints than the ones this {COMPUTER} knows now."), &format!("If you did not add or remove a fingerprint, choose \u{201c}Not now\u{201d} and check {FINGERPRINT_SETTINGS}: anyone who knows the password of this {COMPUTER} can add one.")),
                 "Allow",
             ),
             OfferReason::OtherHolder(old) => (
-                "Change who can unlock this account?",
+                "Change who can unlock this account?".to_string(),
                 other(&format!("Until now it was unlocked with {old}."), "If you did not change how you unlock or your phone, choose \u{201c}Not now\u{201d}."),
                 "Change",
             ),
@@ -122,13 +135,13 @@ impl Screen {
     }
 
     pub(super) fn fingerprints_changed() -> Self {
-        Self { focus: false, ..Self::new("The fingerprints on this Mac have changed", "Touch ID can no longer open the saved key. Unlock Bitwarden with your master password; Unseal then asks whether the present fingerprints may unlock it.\n\nIf you did not add or remove a fingerprint, check Touch ID in System Settings: anyone who knows the password of this Mac can add one.") }
+        Self { focus: false, ..Self::new(format!("The fingerprints on this {COMPUTER} have changed"), format!("{BIOMETRICS} can no longer open the saved key. Unlock Bitwarden with your master password; Unseal then asks whether the present fingerprints may unlock it.\n\nIf you did not add or remove a fingerprint, check {FINGERPRINT_SETTINGS}: anyone who knows the password of this {COMPUTER} can add one.")) }
     }
 
     pub(super) fn connected(agent: &Agent) -> Self {
         let touch = agent.storage.method() == Some(ApproverKind::LocalBiometric);
-        let then = if touch { "touch the sensor".to_string() } else { format!("open Unseal on your {}", agent.phone_kind().noun()) };
-        Self { focus: false, ..Self::new("You\u{2019}re all set", format!("Next time Bitwarden is locked, choose \u{201c}Unlock with biometrics\u{201d} in the extension and {then}.")) }
+        let then = if touch { BIOMETRICS_STEP.to_string() } else { format!("open Unseal on your {}", agent.phone_kind().noun()) };
+        Self { focus: false, ..Self::new("You\u{2019}re all set", format!("Next time Bitwarden is locked, choose \u{201c}Unlock with biometrics\u{201d} in the extension and {then}.\n\nUnseal stays in the {TRAY}.")) }
     }
 }
 

@@ -84,7 +84,7 @@ async fn pair_enroll_unlock_deny_unpair() {
 #[tokio::test(flavor = "multi_thread")]
 async fn another_program_cannot_replace_a_request() {
     let (_storage, touch, coord, _svc, _d) = touch_setup();
-    coord.change_holder(NewHolder::TouchId).await.unwrap();
+    coord.change_holder(NewHolder::Biometrics).await.unwrap();
     coord.offer_key("user-1", KEY.to_string().into(), "B");
     coord.accept_offer("user-1").await.unwrap();
     let ask = |conn, name: &'static str| {

@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApproverKind {
     Phone,
-    /// Touch ID on this computer.
+    /// Biometrics of this computer: Touch ID.
     LocalBiometric,
 }
 
@@ -84,7 +84,7 @@ pub enum ApproveError {
 
 /// A successful approval: the remote secret plus a way to report the final outcome to the approver.
 pub struct Approval {
-    /// Phone: `share_p`; Touch ID: `Z_bio` (32 bytes each).
+    /// Phone: `share_p`; biometrics: `Z_bio` (32 bytes each).
     pub secret: Zeroizing<Vec<u8>>,
     pub report: Box<dyn FnOnce(ResultStatus) + Send>,
 }

@@ -3,9 +3,9 @@ use unseal_platform::Notifier;
 
 /// Local notification through `osascript` (no entitlements, works for an unsigned bundle-less binary).
 /// UNUserNotificationCenter needs a signed bundle; osascript works without one.
-pub struct OsaNotifier;
+pub struct Notifications;
 
-impl Notifier for OsaNotifier {
+impl Notifier for Notifications {
     fn notify(&self, title: &str, body: &str) {
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         let script = format!("display notification \"{}\" with title \"{}\"", esc(body), esc(title));

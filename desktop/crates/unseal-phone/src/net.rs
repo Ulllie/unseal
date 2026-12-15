@@ -1,13 +1,14 @@
 use std::{
     collections::VecDeque,
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use socket2::{Domain, Socket, Type};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{tcp::OwnedWriteHalf, TcpStream},
+    net::{tcp::OwnedWriteHalf, TcpListener, TcpStream},
     sync::mpsc,
 };
 use tokio_util::sync::CancellationToken;
@@ -37,6 +38,21 @@ pub fn peer_allowed(ip: IpAddr, allow_loopback: bool) -> bool {
             (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xfe00) == 0xfc00 || (allow_loopback && a.is_loopback())
         }
     }
+}
+
+/// A free port for IPv6 and IPv4 at once. Windows gives an IPv6 socket no IPv4 connections unless told to.
+pub fn listen() -> std::io::Result<TcpListener> {
+    let open = |domain, addr: SocketAddr| {
+        let s = Socket::new(domain, Type::STREAM, None)?;
+        if addr.is_ipv6() {
+            s.set_only_v6(false)?;
+        }
+        s.set_nonblocking(true)?;
+        s.bind(&addr.into())?;
+        s.listen(128)?;
+        TcpListener::from_std(s.into())
+    };
+    open(Domain::IPV6, (Ipv6Addr::UNSPECIFIED, 0).into()).or_else(|_| open(Domain::IPV4, (Ipv4Addr::UNSPECIFIED, 0).into()))
 }
 
 /// Connections before the end of their handshake. Anyone on the network can open them, so a new one is
@@ -120,6 +136,10 @@ pub fn local_addrs() -> Vec<String> {
                 IpAddr::V4(a) => out.push(a.to_string()),
                 IpAddr::V6(a) => {
                     if (a.segments()[0] & 0xffc0) == 0xfe80 {
+                        // interface names of Windows are long, and one per virtual adapter makes the QR code dense
+                        if cfg!(windows) {
+                            continue;
+                        }
                         out.push(format!("{a}%{}", i.name));
                     } else {
                         out.push(a.to_string());
@@ -187,6 +207,15 @@ pub fn split(s: TcpStream) -> (tokio::net::tcp::OwnedReadHalf, OwnedWriteHalf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_port_for_both_families() {
+        let l = listen().unwrap();
+        let port = l.local_addr().unwrap().port();
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+        let (_, peer) = l.accept().await.unwrap();
+        assert!(peer_allowed(peer.ip(), true) && !peer_allowed(peer.ip(), false));
+    }
 
     #[test]
     fn newcomers_replace_the_oldest() {

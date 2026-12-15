@@ -1,0 +1,480 @@
+// "How do you want to unlock?": two cards and a short animation of the selected one.
+// The animation is a pure function of time (`Stage.time`), so any frame can be rendered and checked.
+import { Palette, Button } from "std-widgets.slint";
+
+export enum Method { biometrics, phone }
+
+export struct MethodCard {
+    title: string,
+    detail: string,
+    /// "In use", "In development"
+    badge: string,
+    enabled: bool,
+}
+
+export global Colors {
+    out property <color> accent: #4085ff;
+    out property <color> good: #33c76b;
+    out property <brush> text: Palette.foreground;
+    out property <brush> soft: Palette.foreground.transparentize(0.4);
+}
+
+global Timing {
+    /// 0 before `from`, 1 after `to`, smooth in between.
+    public pure function ramp(t: float, from: float, to: float) -> float {
+        (clamp((t - from) / (to - from), 0, 1) * clamp((t - from) / (to - from), 0, 1) * (3 - 2 * clamp((t - from) / (to - from), 0, 1)))
+    }
+    /// Like `ramp`, but overshoots a little before it settles.
+    public pure function pop(t: float, from: float) -> float {
+        t <= from ? 0 : (t - from) / 0.5 >= 1.6 ? 1 : 1 - pow(2.71828, -10 * (t - from)) * cos(14 * (t - from) * 57.29578deg)
+    }
+    public pure function bump(t: float, at: float) -> float {
+        ramp(t, at, at + 0.15) - ramp(t, at + 0.15, at + 0.35)
+    }
+    public pure function linear(t: float, from: float, to: float) -> float {
+        t >= to ? 0 : clamp((t - from) / (to - from), 0, 1)
+    }
+}
+
+component Symbol inherits Image {
+    colorize: Colors.text;
+    image-fit: contain;
+}
+
+/// A browser window whose contents are dim until `open` reaches 1.
+component Vault inherits Rectangle {
+    in property <float> open;
+    in property <float> lock-pop;
+    private property <[color]> tiles: [#4085ff, #33c76b, #ff9500];
+    private property <[length]> titles: [88px, 112px, 74px];
+    private property <[length]> details: [128px, 96px, 118px];
+
+    width: 222px;
+    height: 150px;
+    Rectangle {
+        border-radius: 12px;
+        background: Palette.background;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: #00000030;
+    }
+    Rectangle {
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Palette.foreground.transparentize(0.88);
+        clip: true;
+        Rectangle {
+            y: 0;
+            height: 24px;
+            background: Palette.foreground.transparentize(0.95);
+            for i in 3: Rectangle {
+                x: 11px + i * 12px;
+                y: 8.5px;
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: Palette.foreground.transparentize(0.84);
+            }
+        }
+        for tile[row] in tiles: Rectangle {
+            x: 20px;
+            y: 37px + row * 33px + 6px * (1 - root.open);
+            width: 180px;
+            height: 22px;
+            opacity: 0.25 + 0.75 * root.open;
+            Rectangle {
+                x: 0;
+                width: 22px;
+                height: 22px;
+                border-radius: 6px;
+                background: tile;
+            }
+            Rectangle {
+                x: 32px;
+                y: 3px;
+                width: root.titles[row];
+                height: 6px;
+                border-radius: 3px;
+                background: Palette.foreground.transparentize(0.68);
+            }
+            Rectangle {
+                x: 32px;
+                y: 14px;
+                width: root.details[row];
+                height: 5px;
+                border-radius: 2.5px;
+                background: Palette.foreground.transparentize(0.86);
+            }
+        }
+    }
+    Rectangle {
+        private property <length> size: 58px * (1 + 0.12 * root.lock-pop + 0.25 * root.open);
+        y: 87px - self.height / 2;
+        width: size;
+        height: size;
+        border-radius: size / 2;
+        background: @linear-gradient(180deg, #5b98ff 0%, #3377f2 100%);
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 4px;
+        drop-shadow-color: #4085ff59;
+        opacity: 1 - Timing.ramp(root.open, 0.25, 0.9);
+        Symbol {
+            width: parent.width * 0.48;
+            height: self.width;
+            source: root.open > 0.02 ? @image-url("icons/lock-open.svg") : @image-url("icons/lock.svg");
+            colorize: white;
+        }
+    }
+}
+
+/// Dots running along an arc between the window and the device.
+component Signal inherits Rectangle {
+    in property <float> progress;
+    in property <length> from-x;
+    in property <length> to-x;
+    for i in 4: Rectangle {
+        private property <float> p: root.progress * 1.36 - i * 0.12;
+        private property <float> at: clamp(p, 0, 1);
+        width: 7px - i * 1px;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.from-x + (root.to-x - root.from-x) * at - self.width / 2;
+        y: 92px - 22px * sin(at * 180deg) - self.height / 2;
+        background: Colors.accent;
+        opacity: p > 0 && p < 1 ? 1 - 0.2 * i : 0;
+    }
+}
+
+/// The glyph filling up and turning into a checkmark.
+component Confirmed inherits Rectangle {
+    in property <image> symbol;
+    in property <length> size;
+    in property <float> fill;
+    in property <float> done;
+    in property <brush> base;
+    private property <length> glyph: size * (1 - 0.3 * min(done, 1));
+    width: size;
+    height: size;
+    Rectangle {
+        opacity: 1 - min(root.done * 2, 1);
+        Symbol {
+            width: root.glyph;
+            height: root.glyph;
+            source: root.symbol;
+            colorize: root.base;
+        }
+        Rectangle {
+            y: parent.height - self.height - (parent.height - root.glyph) / 2;
+            width: root.glyph;
+            height: root.glyph * root.fill;
+            clip: true;
+            Symbol {
+                y: parent.height - self.height;
+                width: root.glyph;
+                height: root.glyph;
+                source: root.symbol;
+                colorize: Colors.accent;
+            }
+        }
+    }
+    if root.done > 0.02: Symbol {
+        width: root.size * 0.95 * max(root.done, 0.01);
+        height: self.width;
+        source: @image-url("icons/check.svg");
+        colorize: Colors.good;
+        opacity: min(root.done * 2, 1);
+    }
+}
+
+component SensorKey inherits Rectangle {
+    in property <float> press;
+    in property <float> fill;
+    in property <float> ripple;
+    in property <float> done;
+    private property <length> size: 104px * (1 - 0.06 * press);
+    width: 104px;
+    height: 104px;
+    Rectangle {
+        width: 104px * (1 + 0.35 * root.ripple);
+        height: self.width;
+        border-radius: 24px * (1 + 0.35 * root.ripple);
+        border-width: 2px;
+        border-color: Colors.accent;
+        opacity: root.ripple > 0 ? 0.6 * (1 - root.ripple) : 0;
+    }
+    Rectangle {
+        width: root.size;
+        height: root.size;
+        border-radius: 24px;
+        background: Palette.background;
+        border-width: 1px;
+        border-color: Palette.foreground.transparentize(0.86);
+        drop-shadow-blur: 20px - 10px * root.press;
+        drop-shadow-offset-y: 8px - 5px * root.press;
+        drop-shadow-color: #00000038;
+        Confirmed {
+            symbol: @image-url("icons/fingerprint.svg");
+            size: 60px;
+            fill: root.fill;
+            done: root.done;
+            base: Palette.foreground.transparentize(0.75);
+        }
+    }
+}
+
+component Phone inherits Rectangle {
+    in property <float> request;
+    in property <float> swipe;
+    in property <float> face;
+    in property <float> fill;
+    in property <float> done;
+    in property <image> symbol;
+    width: 92px;
+    height: 184px;
+    border-radius: 22px;
+    background: #121212;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: #0000004d;
+    Rectangle {
+        width: 86px;
+        height: 178px;
+        border-radius: 19px;
+        background: @linear-gradient(180deg, #1a2440 0%, #0f0f0f 100%);
+    }
+    Rectangle {
+        border-radius: 22px;
+        border-width: 1px;
+        border-color: #ffffff2e;
+    }
+    Rectangle {
+        y: 12px;
+        width: 28px;
+        height: 8px;
+        border-radius: 4px;
+        background: black;
+    }
+    Symbol {
+        y: 74px - self.height / 2;
+        width: 32px * (0.9 + 0.1 * root.request);
+        height: self.width;
+        source: @image-url("icons/lock.svg");
+        colorize: white;
+        opacity: (0.35 + 0.65 * root.request) * (1 - root.face);
+    }
+    Confirmed {
+        y: 74px - self.height / 2;
+        symbol: root.symbol;
+        size: 46px * (0.85 + 0.15 * root.face);
+        fill: root.fill;
+        done: root.done;
+        base: #ffffff40;
+        opacity: root.face;
+    }
+    // the same slider as in the phone app
+    Rectangle {
+        y: 139px + 10px * (1 - root.request);
+        width: 72px;
+        height: 22px;
+        border-radius: 11px;
+        background: #ffffff1a;
+        opacity: root.request * (1 - root.face);
+        Rectangle {
+            x: 0;
+            width: 22px + 50px * root.swipe;
+            border-radius: 11px;
+            background: #4085ff8c;
+        }
+        Rectangle {
+            x: 2px + 50px * root.swipe;
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: white;
+        }
+    }
+}
+
+export component Stage inherits Rectangle {
+    in property <Method> method;
+    in property <bool> android;
+    /// Show one moment at which everything is unlocked instead of moving.
+    in property <bool> still;
+    /// Seconds from the start, to look at a single frame. Negative: move.
+    in property <float> moment: -1;
+    in property <duration> started;
+    private property <float> length: method == Method.biometrics ? 4.6 : 5.8;
+    private property <duration> now;
+    private property <float> time: moment >= 0 ? moment : still ? length - 1 : mod(max(0ms, now - started), length * 1s) / 1s;
+
+    // not every frame of the screen: the processor draws this
+    Timer {
+        interval: 25ms;
+        running: !root.still && root.moment < 0;
+        triggered => { root.now = animation-tick(); }
+    }
+
+    width: 472px;
+    height: 224px;
+    border-radius: 18px;
+    background: #4085ff12;
+    Rectangle {
+        opacity: Timing.ramp(root.time, 0, 0.3) * (1 - Timing.ramp(root.time, root.length - 0.35, root.length));
+        if root.method == Method.biometrics: Rectangle {
+            Vault {
+                x: 49px;
+                y: 37px;
+                open: Timing.ramp(root.time, 2.1, 2.7);
+                lock-pop: Timing.bump(root.time, 1.95);
+            }
+            Signal {
+                progress: Timing.ramp(root.time, 1.65, 2.1);
+                from-x: 318px;
+                to-x: 252px;
+            }
+            SensorKey {
+                x: 320px;
+                y: 60px;
+                press: Timing.ramp(root.time, 0.55, 0.75) - Timing.ramp(root.time, 1.5, 1.7);
+                fill: Timing.ramp(root.time, 0.7, 1.45);
+                ripple: Timing.linear(root.time, 0.7, 1.5);
+                done: Timing.pop(root.time, 1.5);
+            }
+        }
+        if root.method == Method.phone: Rectangle {
+            Vault {
+                x: 49px;
+                y: 37px;
+                open: Timing.ramp(root.time, 3.35, 3.95);
+                lock-pop: Timing.bump(root.time, 0.35) + Timing.bump(root.time, 3.2);
+            }
+            Signal {
+                progress: Timing.ramp(root.time, 0.45, 1.0);
+                from-x: 252px;
+                to-x: 336px;
+            }
+            Signal {
+                progress: Timing.ramp(root.time, 2.9, 3.4);
+                from-x: 336px;
+                to-x: 252px;
+            }
+            Phone {
+                x: 330px;
+                y: 20px;
+                request: Timing.ramp(root.time, 0.85, 1.2);
+                swipe: Timing.ramp(root.time, 1.35, 1.95);
+                face: Timing.ramp(root.time, 1.95, 2.15);
+                fill: Timing.ramp(root.time, 2.1, 2.6);
+                done: Timing.pop(root.time, 2.65);
+                symbol: root.android ? @image-url("icons/fingerprint.svg") : @image-url("icons/face.svg");
+            }
+        }
+    }
+}
+
+component Card inherits Rectangle {
+    in property <MethodCard> card;
+    in property <image> symbol;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 64px;
+    border-radius: 14px;
+    border-width: 2px;
+    border-color: selected ? Colors.accent : transparent;
+    background: selected ? #4085ff1a : Palette.foreground.transparentize(0.955);
+    accessible-role: button;
+    accessible-label: card.title + ", " + card.detail + (card.badge == "" ? "" : ", " + card.badge);
+    accessible-enabled: card.enabled;
+    accessible-checked: selected;
+    accessible-action-default => { if (root.card.enabled) { root.clicked(); } }
+    animate background, border-color { duration: 200ms; easing: ease-out; }
+
+    TouchArea {
+        enabled: root.card.enabled;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
+        opacity: root.card.enabled ? 1 : 0.45;
+        Symbol {
+            width: 28px;
+            source: root.symbol;
+            colorize: root.selected ? Colors.accent : Colors.soft;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text { text: root.card.title; font-size: 14px; font-weight: 600; color: Colors.text; }
+                if root.card.badge != "": Rectangle {
+                    border-radius: self.height / 2;
+                    background: Palette.foreground.transparentize(0.9);
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        Text { text: root.card.badge; font-size: 10px; font-weight: 500; color: Colors.soft; vertical-alignment: center; }
+                    }
+                }
+            }
+            Text { text: root.card.detail; font-size: 12px; color: Colors.soft; }
+        }
+    }
+}
+
+export component ChooseMethod inherits VerticalLayout {
+    in property <MethodCard> biometrics;
+    in property <MethodCard> phone;
+    in property <Method> selected;
+    in property <bool> android;
+    in property <string> note;
+    in property <string> close-label;
+    in property <string> primary-label;
+    in property <bool> primary-enabled;
+    in property <bool> still;
+    in property <float> moment: -1;
+    in property <duration> started;
+    callback select(Method);
+    callback close();
+    callback primary();
+
+    padding: 24px;
+    width: 520px;
+    Text { text: "How do you want to unlock Bitwarden?"; font-size: 20px; font-weight: 600; horizontal-alignment: center; color: Colors.text; }
+    Rectangle { height: 16px; }
+    Stage { method: root.selected; android: root.android; still: root.still; moment: root.moment; started: root.started; }
+    Rectangle { height: 16px; }
+    // the way that can be used comes first
+    Rectangle {
+        height: 64px;
+        Card {
+            x: root.biometrics.enabled ? 242px : 0;
+            width: 230px;
+            card: root.phone;
+            symbol: @image-url("icons/phone.svg");
+            selected: root.selected == Method.phone;
+            clicked => { root.select(Method.phone); }
+        }
+        Card {
+            x: root.biometrics.enabled ? 0 : 242px;
+            width: 230px;
+            card: root.biometrics;
+            symbol: @image-url("icons/fingerprint.svg");
+            selected: root.selected == Method.biometrics;
+            clicked => { root.select(Method.biometrics); }
+        }
+    }
+    Rectangle { height: 12px; }
+    Text { height: 36px; text: root.note; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; color: Colors.soft; }
+    Rectangle { height: 8px; }
+    HorizontalLayout {
+        alignment: space-between;
+        Button { text: root.close-label; clicked => { root.close(); } }
+        Button { text: root.primary-label; primary: true; enabled: root.primary-enabled; clicked => { root.primary(); } }
+    }
+}

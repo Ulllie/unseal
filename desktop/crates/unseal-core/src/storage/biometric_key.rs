@@ -1,11 +1,11 @@
-//! The Touch ID key of this Mac, and whether it still works.
+//! The biometric key of this computer (Touch ID), and whether it still works.
 use serde::{Deserialize, Serialize};
 use unseal_platform::BiometricState;
 
 use super::{Storage, StorageError};
 use crate::{hex, unhex};
 
-/// The Touch ID key (`m_bio` in the key store).
+/// The biometric key (`m_bio` in the key store).
 #[derive(Serialize, Deserialize)]
 struct BioRecord {
     handle: String,
@@ -23,7 +23,7 @@ impl Storage {
         Ok(bio.enrolled_set().is_none_or(|now| hex(&now) == r.enrolled_set).then_some(r))
     }
 
-    /// Public half of the Touch ID key, if there is one that still works.
+    /// Public half of the biometric key, if there is one that still works.
     pub fn bio_public(&self) -> Result<Option<Vec<u8>>, StorageError> {
         Ok(self.bio_record()?.and_then(|r| unhex(&r.public)))
     }
@@ -33,15 +33,15 @@ impl Storage {
         Ok(self.bio_record()?.filter(|r| r.public == hex(public)).and_then(|r| unhex(&r.handle)))
     }
 
-    /// Will the Touch ID key with this public half never work again, because the fingerprints have changed?
+    /// Will the biometric key with this public half never work again, because the fingerprints have changed?
     /// `false` also when that cannot be told right now.
     pub fn bio_key_lost(&self, public: &[u8]) -> bool {
         let readable = self.bio.as_ref().is_some_and(|b| b.state() == BiometricState::Ready && b.enrolled_set().is_some());
         readable && matches!(self.bio_handle(public), Ok(None))
     }
 
-    /// Public half of the Touch ID key; creates the key if there is none or the old one is dead.
-    /// `None`: Touch ID cannot be used right now.
+    /// Public half of the biometric key; creates the key if there is none or the old one is dead.
+    /// `None`: biometrics cannot be used right now.
     pub fn bio_ensure(&self) -> Result<Option<Vec<u8>>, StorageError> {
         let Some(bio) = &self.bio else { return Ok(None) };
         if bio.state() != BiometricState::Ready {

@@ -1,18 +1,18 @@
 //! The socket `unseal-nm-host` connects to: one connection per browser whose extension is running.
-use std::{
-    os::{fd::AsRawFd, unix::fs::PermissionsExt},
-    sync::{
-        atomic::{AtomicI32, Ordering},
-        Arc,
-    },
+use std::sync::{
+    atomic::{AtomicI32, Ordering},
+    Arc,
 };
 
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use unseal_bw::{BiometricsProvider, HostBackend};
 use unseal_localipc as lipc;
+
+use crate::{
+    browsers,
+    ipc::{Connection, Listener},
+    os,
+};
 
 static NEXT_ID: AtomicI32 = AtomicI32::new(1);
 
@@ -38,24 +38,9 @@ async fn write_frame(s: &mut (impl AsyncWriteExt + Unpin), p: &[u8]) -> std::io:
     s.flush().await
 }
 
-pub fn bind() -> std::io::Result<UnixListener> {
-    let dir = lipc::data_dir();
-    std::fs::create_dir_all(&dir)?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    let path = lipc::socket_path();
-    // another agent running?
-    if std::os::unix::net::UnixStream::connect(&path).is_ok() {
-        return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "agent already running"));
-    }
-    let _ = std::fs::remove_file(&path);
-    let l = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(l)
-}
-
-pub async fn serve(listener: UnixListener, backend: HostBackend, provider: Arc<dyn BiometricsProvider>, any_browser: bool) {
+pub async fn serve(mut listener: Listener, backend: HostBackend, provider: Arc<dyn BiometricsProvider>, any_browser: bool) {
     loop {
-        let (stream, _) = match listener.accept().await {
+        let connection = match listener.accept().await {
             Ok(x) => x,
             Err(e) => {
                 tracing::error!(error = %e, "accept failed");
@@ -66,27 +51,20 @@ pub async fn serve(listener: UnixListener, backend: HostBackend, provider: Arc<d
         let backend = backend.clone();
         let provider = provider.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, backend, provider, any_browser).await {
+            if let Err(e) = handle(connection, backend, provider, any_browser).await {
                 tracing::warn!(error = %e, "host connection ended");
             }
         });
     }
 }
 
-async fn handle(mut s: UnixStream, backend: HostBackend, provider: Arc<dyn BiometricsProvider>, any_browser: bool) -> std::io::Result<()> {
-    let cred = s.peer_cred()?;
-    if cred.uid() != unsafe { libc::geteuid() } {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "foreign uid"));
-    }
-    // Only our own nm-host, started by a properly signed app. What the client says about itself is not used.
-    let fd = s.as_raw_fd();
-    let browser = tokio::task::spawn_blocking(move || {
-        let host = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("unseal-nm-host");
-        unseal_platform_macos::browser_behind(fd, &host, any_browser).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(std::io::Error::other)?
-    .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e))?;
+async fn handle(c: Connection, backend: HostBackend, provider: Arc<dyn BiometricsProvider>, any_browser: bool) -> std::io::Result<()> {
+    let Connection { stream: mut s, peer } = c;
+    // Only our own nm-host, started by a browser. What the client says about itself is not used.
+    let browser = tokio::task::spawn_blocking(move || os::browser_behind(peer, &browsers::host_path(), any_browser))
+        .await
+        .map_err(std::io::Error::other)?
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string()))?;
     let hello = read_frame(&mut s).await?.ok_or_else(|| std::io::ErrorKind::UnexpectedEof)?;
     let hello: lipc::Hello = serde_json::from_slice(&hello).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -96,7 +74,7 @@ async fn handle(mut s: UnixStream, backend: HostBackend, provider: Arc<dyn Biome
     let ack = serde_json::to_vec(&lipc::HelloAck { ok: true, id, error: None }).unwrap();
     write_frame(&mut s, &ack).await?;
 
-    let (mut rd, mut wr) = s.into_split();
+    let (mut rd, mut wr) = tokio::io::split(s);
     let writer = tokio::spawn(async move {
         while let Some(json) = rx.recv().await {
             if write_frame(&mut wr, json.as_bytes()).await.is_err() {

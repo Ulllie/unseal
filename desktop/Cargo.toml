@@ -23,6 +23,7 @@ unseal-manifests = { path = "crates/unseal-manifests" }
 unseal-phone = { path = "crates/unseal-phone" }
 unseal-platform = { path = "crates/unseal-platform" }
 unseal-platform-macos = { path = "crates/unseal-platform-macos" }
+unseal-platform-windows = { path = "crates/unseal-platform-windows" }
 phone-sim = { path = "tools/phone-sim" }
 
 # Bitwarden's own IPC library, pinned: the extension and Unseal must speak the same version.

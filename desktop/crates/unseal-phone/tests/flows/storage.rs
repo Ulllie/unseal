@@ -6,7 +6,7 @@ fn unreadable_config_is_not_replaced() {
     let dir = tempdir::D::new();
     let keys = Arc::new(FileStore::new(dir.0.join("keys")).unwrap());
     let cfg = dir.0.join("config.json");
-    let s = Storage::open(dir.0.clone(), keys.clone(), Arc::new(SecureEnclaveKey)).unwrap();
+    let s = Storage::open(dir.0.clone(), keys.clone(), chip()).unwrap();
     std::fs::create_dir(&cfg).unwrap(); // reading it fails with something other than "not found"
     assert!(s.identity("Mac").is_err());
     assert!(cfg.is_dir());
@@ -20,7 +20,7 @@ fn older_data_is_taken_over() {
     let h = |b: u8, n: usize| unseal_core::hex(&vec![b; n]);
     let cfg = |m: &str| format!(r#"{{"desktop_id":"{}","name":"Mac","hw_mode":"secure_enclave","created_at":1,"unlock_method":"{m}"}}"#, h(5, 16));
     let phone = format!(r#"{{"phone_id":"{}","name":"Old","p_static_pub":"{}","p_unlock_pub":"{}","paired_at":7}}"#, h(1, 16), h(2, 32), h(3, 65));
-    let open = || Storage::open(dir.0.clone(), keys.clone(), Arc::new(SecureEnclaveKey)).unwrap();
+    let open = || Storage::open(dir.0.clone(), keys.clone(), chip()).unwrap();
 
     // the files alone are not believed
     std::fs::write(dir.0.join("config.json"), cfg("phone")).unwrap();
@@ -46,7 +46,7 @@ fn older_data_is_taken_over() {
 fn prepared_secrets_are_discarded() {
     let d = tempdir::D::new();
     let keys = Arc::new(FileStore::new(d.0.join("keys")).unwrap());
-    let open = || Storage::open(d.0.clone(), keys.clone(), Arc::new(SecureEnclaveKey)).unwrap().with_biometrics(Arc::new(FakeTouch::default()));
+    let open = || Storage::open(d.0.clone(), keys.clone(), chip()).unwrap().with_biometrics(Arc::new(FakeTouch::default()));
     for k in ["d_static", "m_se_handle", "m_bio"] {
         keys.put(k, b"planted").unwrap();
     }

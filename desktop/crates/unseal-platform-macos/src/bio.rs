@@ -59,9 +59,9 @@ impl BiometricKey for TouchIdKey {
 }
 
 /// Touch ID or the login password of this Mac.
-pub struct MacOwner;
+pub struct OwnerDialog;
 
-impl OwnerCheck for MacOwner {
+impl OwnerCheck for OwnerDialog {
     fn confirm(&self, reason: &str) -> Result<(), PlatformError> {
         let reason = CString::new(reason.replace('\0', "")).expect("no NUL");
         match unsafe { unseal_owner_confirm(reason.as_ptr()) } {

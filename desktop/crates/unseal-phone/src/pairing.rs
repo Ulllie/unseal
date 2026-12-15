@@ -4,12 +4,12 @@ use std::{
 };
 
 use tokio::{
-    net::TcpListener,
     sync::{mpsc, oneshot},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
 use unseal_core::{hex, now_unix, NewHolder, PhoneKind, PhonePairing, UnlockCoordinator};
+use unseal_platform::words::COMPUTER;
 use unseal_proto::{Message, NoiseMode, NoiseSession, QrPayload};
 use zeroize::Zeroizing;
 
@@ -25,8 +25,8 @@ pub enum PairingEvent {
     /// Both sides show this code; the user compares and confirms on both devices.
     SasReady { sas: String, phone_name: String },
     /// Both sides confirmed the code; now the change itself has to be approved.
-    /// `phone`: with its kind, see `PhoneKind::label`. `on_mac`: by the owner of this Mac, otherwise by the present way to unlock.
-    Approving { phone: String, on_mac: bool },
+    /// `phone`: with its kind, see `PhoneKind::label`. `by_owner`: by the owner of this computer, otherwise by the present way to unlock.
+    Approving { phone: String, by_owner: bool },
     Paired { phone_name: String },
     Failed(String),
     Expired,
@@ -36,8 +36,8 @@ pub enum PairingEvent {
 #[async_trait::async_trait]
 pub trait PairingGate: Send + Sync {
     async fn adopt(&self, phone: PhonePairing) -> Result<(), String>;
-    /// See `PairingEvent::Approving::on_mac`.
-    fn asks_on_mac(&self, _phone: &PhonePairing) -> bool {
+    /// See `PairingEvent::Approving::by_owner`.
+    fn asks_by_owner(&self, _phone: &PhonePairing) -> bool {
         true
     }
 }
@@ -47,7 +47,7 @@ impl PairingGate for UnlockCoordinator {
     async fn adopt(&self, phone: PhonePairing) -> Result<(), String> {
         self.change_holder(NewHolder::Phone(phone)).await
     }
-    fn asks_on_mac(&self, phone: &PhonePairing) -> bool {
+    fn asks_by_owner(&self, phone: &PhonePairing) -> bool {
         !self.asks_present_holder(&NewHolder::Phone(phone.clone()))
     }
 }
@@ -62,7 +62,7 @@ pub struct PairingControl {
 }
 
 impl PairingControl {
-    /// User confirmed on the Mac that the phone shows `sas`. Counts only for the connection that showed
+    /// User confirmed on the computer that the phone shows `sas`. Counts only for the connection that showed
     /// this very code and is still open. `false`: there is none.
     pub fn confirm(&self, sas: &str) -> bool {
         let mut w = self.waiting.lock().unwrap();
@@ -92,12 +92,9 @@ fn clean_name(raw: &str, kind: PhoneKind) -> String {
 
 impl PhoneService {
     pub async fn start_pairing(self: &Arc<Self>, gate: Arc<dyn PairingGate>) -> Result<PairingSession, String> {
-        let ident = self.storage.identity("Mac").map_err(|e| e.to_string())?;
+        let ident = self.storage.identity(COMPUTER).map_err(|e| e.to_string())?;
         let psk_qr = unseal_proto::random_bytes(32);
-        let l = match TcpListener::bind("[::]:0").await {
-            Ok(l) => l,
-            Err(_) => TcpListener::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?,
-        };
+        let l = net::listen().map_err(|e| e.to_string())?;
         let port = l.local_addr().map_err(|e| e.to_string())?.port();
         let exp = now_unix() + QR_TTL_SECS;
         let mut addrs = net::local_addrs();
@@ -173,7 +170,7 @@ impl PhoneService {
         shown: &mut bool,
         gate: &dyn PairingGate,
     ) -> Result<(), String> {
-        let ident = self.storage.identity("Mac").map_err(|e| e.to_string())?;
+        let ident = self.storage.identity(COMPUTER).map_err(|e| e.to_string())?;
         let Channel { noise, mut rx, mut wr } = channel;
         let p_static = noise.remote_static_public().ok_or("no static key")?;
         let sas = noise.sas().map_err(|e| e.to_string())?;
@@ -216,7 +213,7 @@ impl PhoneService {
                 Ok(()) = &mut confirmed, if !mac_ok => mac_ok = true,
                 _ = cancel.cancelled() => {
                     net::write_frame(&mut wr, send(Message::PairReject { reason: "user_rejected".into() })?).await.ok();
-                    let _ = ev.send(PairingEvent::Failed("rejected on Mac".into())).await;
+                    let _ = ev.send(PairingEvent::Failed("rejected on the computer".into())).await;
                     return Ok(());
                 }
             }
@@ -225,12 +222,12 @@ impl PhoneService {
         let psk_lt = unseal_proto::random_bytes(32);
         let k_disc = unseal_proto::random_bytes(32);
         let pairing = PhonePairing { phone_id: phone_id.clone(), name: phone_name.clone(), kind, p_static_pub: p_static, p_unlock_pub: p_unlock, psk_lt: Zeroizing::new(psk_lt.clone()), k_disc: Zeroizing::new(k_disc.clone()), paired_at: now_unix() };
-        let _ = ev.send(PairingEvent::Approving { phone: pairing.label(), on_mac: gate.asks_on_mac(&pairing) }).await;
+        let _ = ev.send(PairingEvent::Approving { phone: pairing.label(), by_owner: gate.asks_by_owner(&pairing) }).await;
         // The phone has nothing more to say: any message, or a closed connection, ends the attempt.
         let refused = tokio::select! {
             r = gate.adopt(pairing) => r.err(),
             _ = rx.recv() => return Err("the phone has left".into()),
-            _ = cancel.cancelled() => Some("rejected on Mac".into()),
+            _ = cancel.cancelled() => Some("rejected on the computer".into()),
         };
         if let Some(e) = refused {
             net::write_frame(&mut wr, send(Message::PairReject { reason: "user_rejected".into() })?).await.ok();

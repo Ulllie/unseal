@@ -1,7 +1,7 @@
 //! "Launch at login": a launchd agent in the home folder of the user.
 use std::path::PathBuf;
 
-pub(super) fn is_enabled() -> bool {
+pub fn is_enabled() -> bool {
     launch_agent_path().exists()
 }
 
@@ -9,7 +9,7 @@ fn launch_agent_path() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/LaunchAgents/com.unseal.desktop.plist")
 }
 
-pub(super) fn set_enabled(on: bool) {
+pub fn set_enabled(on: bool) {
     let p = launch_agent_path();
     if on {
         let exe = std::env::current_exe().unwrap_or_default();

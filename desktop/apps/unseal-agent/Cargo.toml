@@ -1,6 +1,6 @@
 [package]
 name = "unseal-agent"
-description = "Unseal agent (menu bar app)"
+description = "Unseal agent: the app in the menu bar or system tray"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,7 +15,6 @@ unseal-bw.workspace = true
 unseal-core.workspace = true
 unseal-phone.workspace = true
 unseal-platform.workspace = true
-unseal-platform-macos.workspace = true
 unseal-manifests.workspace = true
 unseal-localipc.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
@@ -24,14 +23,22 @@ async-trait.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zeroize.workspace = true
-libc.workspace = true
 qrcode = { version = "0.14", default-features = false }
-
-[target.'cfg(target_os = "macos")'.dependencies]
 tray-icon = "0.21"
 muda = "0.17"
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSGeometry", "NSThread"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSPanel", "NSWindow", "NSView", "NSImageView", "NSImage", "NSTextField", "NSControl", "NSButton", "NSFont", "NSResponder", "NSText", "NSRunningApplication", "NSGraphics", "NSBitmapImageRep", "NSImageRep"] }
-dispatch2 = "0.3"
 png = "0.17"
+# winit only, drawn without a graphics card: also works in virtual machines and over remote desktop
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+unseal-platform-macos.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+unseal-platform-windows.workspace = true
+
+[build-dependencies]
+slint-build = "1.19"
+winresource = "0.1"

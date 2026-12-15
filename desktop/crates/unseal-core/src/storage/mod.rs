@@ -1,27 +1,26 @@
 //! On-disk formats (all under the data dir, 0700):
 //!   config.json            { desktop_id, name, hw_mode, created_at }  (public data)
 //!   vault/<sha256(uid)>.blob   VaultBlob v2 (CBOR), 0600, atomic write
-//! The `SecureKeyStore` (Keychain) holds d_static, m_se_handle, m_bio and `owner`: the chosen way to unlock
+//! The `SecureKeyStore` (Keychain on a Mac) holds d_static, m_se_handle, m_bio and `owner`: the chosen way to unlock
 //! and the paired phone with its secrets. `owner` decides for whom keys are wrapped, so it is not a plain file.
 //!
-//! These names are on the Macs of users: changing one loses their data.
-//! Here: opening, the identity of this Mac and its keys. `holder`, `touch_id` and `vault` have the rest.
+//! These names are on the computers of users: changing one loses their data.
+//! Here: opening, the identity of this computer and its keys. `holder`, `biometric_key` and `vault` have the rest.
 use std::{
     io::Write,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
-use unseal_platform::{BiometricKey, HardwareKey, HardwareKeyMode, PlatformError, SecureKeyStore};
+use unseal_platform::{files, BiometricKey, HardwareKey, PlatformError, SecureKeyStore};
 use zeroize::Zeroizing;
 
 use crate::{hex, now_unix, unhex};
 
 mod holder;
-mod touch_id;
+mod biometric_key;
 mod vault;
 
 pub use holder::PhonePairing;
@@ -70,11 +69,10 @@ pub struct Storage {
     holder_version: watch::Sender<u64>,
 }
 
-fn mode_str(m: HardwareKeyMode) -> &'static str {
-    match m {
-        HardwareKeyMode::SecureEnclave => "secure_enclave",
-        HardwareKeyMode::KeychainFallback => "keychain_fallback",
-    }
+/// `hw_mode` of an installation that exists already: what its keys are bound to.
+pub fn saved_hw_mode(dir: &std::path::Path) -> Option<String> {
+    let cfg: ConfigFile = serde_json::from_slice(&read_if_exists(&dir.join("config.json")).ok()??).ok()?;
+    Some(cfg.hw_mode)
 }
 
 fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
@@ -82,8 +80,10 @@ fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError>
     let mut id = [0u8; 8];
     getrandom::getrandom(&mut id).unwrap();
     let tmp = path.with_extension(format!("{}.tmp", hex(&id)));
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    let done = f.write_all(data).and_then(|_| f.sync_all()).and_then(|_| std::fs::rename(&tmp, path));
+    let mut f = files::create_private(&tmp)?;
+    let written = f.write_all(data).and_then(|_| f.sync_all());
+    drop(f); // Windows does not rename an open file
+    let done = written.and_then(|_| std::fs::rename(&tmp, path));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -100,8 +100,8 @@ fn read_if_exists(path: &std::path::Path) -> Result<Option<Vec<u8>>, StorageErro
 
 impl Storage {
     pub fn open(dir: PathBuf, keys: Arc<dyn SecureKeyStore>, hw: Arc<dyn HardwareKey>) -> Result<Self, StorageError> {
+        files::private_dir(&dir)?;
         std::fs::create_dir_all(dir.join("vault"))?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         let s = Self { dir, keys, hw, bio: None, holder_lock: Mutex::new(()), holder_version: watch::channel(0).0 };
         s.import_legacy()?;
         s.discard_unused_secrets()?;
@@ -135,16 +135,16 @@ impl Storage {
             None => {
                 let mut id = [0u8; 16];
                 getrandom::getrandom(&mut id).unwrap();
-                let c = ConfigFile { desktop_id: hex(&id), name: default_name.into(), hw_mode: mode_str(self.hw.mode()).into(), created_at: now_unix(), unlock_method: None };
+                let c = ConfigFile { desktop_id: hex(&id), name: default_name.into(), hw_mode: self.hw.mode().as_str().into(), created_at: now_unix(), unlock_method: None };
                 write_atomic(&cfg_path, &serde_json::to_vec_pretty(&c).unwrap())?;
                 c
             }
         };
-        if cfg.hw_mode != mode_str(self.hw.mode()) {
+        if cfg.hw_mode != self.hw.mode().as_str() {
             return Err(StorageError::Other(format!(
                 "hardware key mode changed ({} -> {}); refusing to switch silently",
                 cfg.hw_mode,
-                mode_str(self.hw.mode())
+                self.hw.mode().as_str()
             )));
         }
         let kp_priv = match self.keys.get("d_static")? {
@@ -173,7 +173,7 @@ impl Storage {
         Ok((handle, p))
     }
 
-    /// Turn unlocking off: forget the phone, the Touch ID key and all saved accounts. The identity of this Mac stays.
+    /// Turn unlocking off: forget the phone, the biometric key and all saved accounts. The identity of this computer stays.
     pub fn turn_off(&self) -> Result<(), StorageError> {
         self.clear_pairing()?;
         for id in self.vault_list() {

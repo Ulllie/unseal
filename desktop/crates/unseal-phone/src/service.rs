@@ -5,14 +5,14 @@ use std::{
 };
 
 use tokio::{
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     sync::{mpsc, oneshot, watch, Semaphore},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
 use unseal_core::{Approval, ApproveError, Approver, ApproverKind, Availability, ResultStatus, Storage, UnlockRequest};
 use unseal_crypto::Slot;
-use unseal_platform::{Discovery, Notifier};
+use unseal_platform::{words::COMPUTER, Discovery, Notifier};
 use unseal_proto::{Message, NoiseMode, NoiseSession, PendingRequest};
 use zeroize::Zeroizing;
 
@@ -94,7 +94,7 @@ impl PhoneService {
     }
 
     pub(crate) fn desktop_name(&self) -> String {
-        self.storage.identity("Mac").map(|i| i.name).unwrap_or_else(|_| "Mac".into())
+        self.storage.identity(COMPUTER).map(|i| i.name).unwrap_or_else(|_| COMPUTER.into())
     }
 
     async fn ensure_listener(self: &Arc<Self>) -> Result<(), String> {
@@ -102,10 +102,7 @@ impl PhoneService {
             return Ok(());
         }
         let pairing = self.storage.load_pairing().map_err(|e| e.to_string())?.ok_or("no phone paired")?;
-        let l = match TcpListener::bind("[::]:0").await {
-            Ok(l) => l,
-            Err(_) => TcpListener::bind("0.0.0.0:0").await.map_err(|e| e.to_string())?,
-        };
+        let l = net::listen().map_err(|e| e.to_string())?;
         let port = l.local_addr().map_err(|e| e.to_string())?.port();
         let tag = unseal_proto::session_disc_tag(pairing.k_disc.to_vec(), unseal_core::now_unix());
         let adv = self.discovery.advertise(&rand_hex8(), port, &[("v", "1"), ("t", &tag)]).map_err(|e| e.to_string())?;
@@ -205,7 +202,7 @@ impl PhoneService {
             reject(stream, "unknown_phone").await;
             return Err("not paired".into());
         };
-        let ident = self.storage.identity("Mac").map_err(|e| e.to_string())?;
+        let ident = self.storage.identity(COMPUTER).map_err(|e| e.to_string())?;
         let noise = NoiseSession::new_responder(NoiseMode::Session, ident.d_static_priv.to_vec(), pairing.psk_lt.to_vec()).map_err(|e| e.to_string())?;
         let known = |key: Option<Vec<u8>>| if key.as_deref() == Some(pairing.p_static_pub.as_slice()) { Ok(()) } else { Err("unknown_phone") };
         let Channel { noise, mut rx, mut wr } = net::handshake(stream, stranger, noise, known).await?;

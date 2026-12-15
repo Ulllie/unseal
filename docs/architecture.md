@@ -6,14 +6,15 @@
 protocol/  unseal-proto      Noise, messages, QR code, key derivation. No input or output.
 
 desktop/
-  apps/unseal-agent          the app: wiring, menu, windows
+  apps/unseal-agent          the app: wiring, menu, window (Slint, the same on every system)
   apps/unseal-nm-host        relay between browser and agent, knows nothing
   crates/unseal-core         THE DECISIONS: requests, limits, questions to the user, storage
   crates/unseal-crypto       format of the saved key file and its encryption
-  crates/unseal-phone        the Mac's side of the connection to a phone (not the phone app)
+  crates/unseal-phone        the computer's side of the connection to a phone (not the phone app)
   crates/unseal-bw           Bitwarden's protocol; the only crate that uses its library
-  crates/unseal-platform     what Unseal needs from an operating system, as traits
+  crates/unseal-platform     what Unseal needs from an operating system, as traits; what the texts call things there
   crates/unseal-platform-macos   … and how macOS does it: Secure Enclave, Keychain, Touch ID, Bonjour
+  crates/unseal-platform-windows … and how Windows does it: TPM, DPAPI, owner check with Windows Hello, mDNS
   crates/unseal-localipc     frames between nm-host and agent, and where the data folder is
   crates/unseal-manifests    tells browsers about Unseal, keeps a backup of what was there
   tools/                     a simulated phone and a simulated extension, for tests
@@ -31,8 +32,19 @@ mobile/
 ```
 
 Dependencies point one way: apps → decisions → protocol. Anything that belongs to an operating system comes into the
-logic through an interface (`unseal-platform` on the Mac, `UnlockKeyProvider` and its neighbours on the phones), so that
+logic through an interface (`unseal-platform` on the desktop, `UnlockKeyProvider` and its neighbours on the phones), so that
 tests can replace it.
+
+The crates `unseal-platform-*` have the same public names. `apps/unseal-agent/src/os.rs` picks one, and nothing else in
+the agent asks which system it runs on, apart from the endpoint (`ipc.rs`), the log and a few lines for the window system.
+**A new system** (Linux) needs: such a crate, its line in `os.rs`, its words in `unseal-platform/src/words.rs`, and its
+browsers in `unseal-manifests`. The socket and the data folder for Linux are there already.
+
+This guide says "Mac" where the first version ran only there. On Windows read: TPM for Secure Enclave, files encrypted
+by DPAPI for the Keychain, Windows Hello or the password for the owner check. Two things are weaker there. Windows does
+not separate programs of one user from each other, so any of them can read those files and use the key in the TPM; the
+share of the phone still keeps the saved key closed. And a browser Unseal does not recognise by its signature is let
+through, but named as such on the phone. Without a usable TPM the key is a software key; About says so.
 
 ## One unlock with the phone
 
@@ -123,6 +135,8 @@ They are on the devices of users or agreed with the other side. Renaming one los
 - **Mac:** `com.unseal.desktop` (app, Keychain, login item); in the Keychain `owner`, `d_static`, `m_se_handle`,
   `m_bio`; the fields of `config.json` and of the vault files; `ipc.sock`, `ctl.sock`; the folder
   `~/Library/Application Support/Unseal`.
+- **Windows:** the folder `%LOCALAPPDATA%\Unseal` with `keys` and `manifests`; the names of keys in the TPM
+  (`unseal-…`); the pipes; `Unseal.Desktop` for notifications; the value `Unseal` in the Run key.
 - **iPhone:** `app.unseal.phone.flutter` and its `.widget`; the Keychain service `app.unseal.pairing`; the property
   names of `PairingRecord`, which are its JSON keys.
 - **Android:** `app.unseal.phone`; the folder `macs`, the aliases `records` and `unlock-…`, the preferences `unseal`,

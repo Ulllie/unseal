@@ -1,86 +1,126 @@
-//! Unseal agent: the menu bar app. Start-up and wiring only; the parts are in `agent`, `browser_socket`, `ctl` and `ui`.
+//! Unseal agent: the app in the menu bar or system tray. Start-up and wiring only; the parts are in `agent`,
+//! `browser_socket`, `ctl` and `ui`, the operating system behind `os`.
+// no console window; the log goes to a file, see `start_log`
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(all(feature = "insecure-dev", not(debug_assertions)))]
 compile_error!("`insecure-dev` weakens every protection and must never be in a release build");
 
 mod agent;
 mod browser_socket;
+mod browsers;
 mod cli;
 mod ctl;
 #[cfg(feature = "insecure-dev")]
 mod dev;
-#[cfg(target_os = "macos")]
+mod ipc;
+mod os;
 mod ui;
 
 use std::sync::Arc;
 
 use unseal_bw::{BiometricsProvider, Bridge, HostBackend};
-use unseal_core::{Approver, BiometricApprover, Storage, UnlockCoordinator};
+use unseal_core::{saved_hw_mode, Approver, BiometricApprover, Storage, UnlockCoordinator};
 use unseal_phone::{PhoneApprover, PhoneService};
-use unseal_platform::{BiometricKey, HardwareKey, Notifier, OwnerCheck, SecureKeyStore};
-use unseal_platform_macos::{DnsSd, KeychainStore, MacOwner, OsaNotifier, TouchIdKey};
+use unseal_localipc::Endpoint;
+use unseal_platform::{words::COMPUTER, BiometricKey, Notifier, OwnerCheck};
 
-fn computer_name() -> String {
-    std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Mac".into())
+/// Unseal cannot work: say so and end.
+fn fail(why: impl std::fmt::Display) -> ! {
+    tracing::error!(%why, "cannot start");
+    os::show_error(&why.to_string());
+    std::process::exit(1)
+}
+
+/// stderr; on Windows, where an app has none, `unseal.log` in the data folder, started anew when it gets long.
+fn start_log() {
+    // RUST_LOG only in dev builds: the details of libraries are not made for a program that handles keys
+    let filter = if cfg!(feature = "insecure-dev") { tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse().unwrap()) } else { tracing_subscriber::EnvFilter::new("info") };
+    let log = tracing_subscriber::fmt().with_env_filter(filter);
+    if !cfg!(windows) {
+        return log.with_writer(std::io::stderr).init();
+    }
+    let dir = unseal_localipc::data_dir();
+    let path = dir.join("unseal.log");
+    let long = std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_000_000);
+    let open = || {
+        unseal_platform::files::private_dir(&dir)?;
+        std::fs::OpenOptions::new().create(true).write(true).append(!long).truncate(long).open(&path)
+    };
+    match open() {
+        Ok(f) => log.with_ansi(false).with_writer(std::sync::Mutex::new(f)).init(),
+        Err(_) => log.with_writer(std::io::stderr).init(),
+    }
+    std::panic::set_hook(Box::new(|p| tracing::error!("{p}")));
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("ctl") {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        std::process::exit(rt.block_on(ctl::client(std::env::args().skip(2).collect())));
+    let command = std::env::args().nth(1);
+    #[cfg(windows)]
+    if command.as_deref().is_some_and(|c| !c.starts_with('-')) {
+        os::attach_console();
     }
-    if std::env::args().nth(1).as_deref() == Some("manifests") {
-        std::process::exit(cli::manifests());
+    match command.as_deref() {
+        #[cfg(windows)]
+        Some("uninstall") => std::process::exit(cli::uninstall()),
+        Some("ctl") => std::process::exit(ctl::client(std::env::args().skip(2).collect())),
+        Some("manifests") => std::process::exit(cli::manifests()),
+        _ => {}
     }
-    // RUST_LOG only in dev builds: the details of libraries are not made for a program that handles keys
-    let filter = if cfg!(feature = "insecure-dev") { tracing_subscriber::EnvFilter::from_default_env().add_directive("info".parse().unwrap()) } else { tracing_subscriber::EnvFilter::new("info") };
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
-    unsafe { libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 }) };
-
+    os::protect_process();
     let [file_store, keychain_fallback, loopback, fake_touch, dev_unlock, any_browser] =
         ["--insecure-file-store", "--allow-keychain-fallback", "--dev-allow-loopback", "--insecure-fake-touch-id", "--insecure-dev-unlock", "--insecure-any-browser"].map(cli::dev_flag);
     #[cfg(not(feature = "insecure-dev"))]
     let _ = (file_store, fake_touch, dev_unlock);
 
+    start_log();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let _guard = rt.enter();
 
-    let listener = match browser_socket::bind() {
+    let listener = match ipc::Listener::bind(Endpoint::Browser) {
         Ok(l) => l,
-        Err(e) => {
-            eprintln!("unseal-agent: {e}");
-            std::process::exit(1);
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            // started by the user again: the running one shows its window
+            if cli::flag("--background") || ctl::show_running() {
+                return;
+            }
+            fail("Another copy of Unseal is running. Quit it first: its icon has a menu.")
         }
+        Err(e) => fail(e),
     };
     let backend = HostBackend::new();
     let dir = unseal_localipc::data_dir();
 
-    // --- secrets store: Keychain unless the explicit INSECURE dev flag is given
+    // --- secrets: the store of the system unless the explicit INSECURE dev flag is given
     #[allow(unused_mut)]
-    let (mut keys, mut store_desc): (Arc<dyn SecureKeyStore>, &'static str) = (Arc::new(KeychainStore::default()), "macOS Keychain (file-based)");
+    let (mut keys, mut store_desc) = os::key_store(&dir).unwrap_or_else(|e| fail(e));
     #[cfg(feature = "insecure-dev")]
     if file_store {
-        tracing::warn!("INSECURE DEV: secrets in plain files, not in the Keychain");
-        (keys, store_desc) = (Arc::new(unseal_platform_macos::FileStore::new(dir.join("keys-INSECURE")).expect("file store")), "INSECURE dev file store");
+        tracing::warn!("INSECURE DEV: secrets in plain files, not in the key store of the system");
+        (keys, store_desc) = (Arc::new(unseal_platform::FileStore::new(dir.join("keys-INSECURE")).expect("file store")), "INSECURE dev file store");
     }
-    // --- Mac key binding: Secure Enclave, or an explicit, loudly reported fallback
-    let (hw, hw_desc) = unseal_platform_macos::select_hardware_key(keychain_fallback);
-    tracing::info!(mac_key_binding = %hw_desc, secrets = store_desc, "key binding mode");
-    let hw: Arc<dyn HardwareKey> = Arc::from(hw);
+    // --- the key of this computer: in its security chip, or an explicit, loudly reported fallback
+    let (hw, hw_desc) = os::hardware_key(saved_hw_mode(&dir).as_deref(), keychain_fallback).unwrap_or_else(|e| fail(e));
+    tracing::info!(key_binding = %hw_desc, secrets = store_desc, "key binding mode");
 
     #[allow(unused_mut)]
-    let (mut bio, mut owner): (Arc<dyn BiometricKey>, Arc<dyn OwnerCheck>) = (Arc::new(TouchIdKey), Arc::new(MacOwner));
+    let (mut bio, mut owner): (Option<Arc<dyn BiometricKey>>, Arc<dyn OwnerCheck>) = (os::biometrics(), Arc::new(os::OwnerDialog));
     #[cfg(feature = "insecure-dev")]
     if fake_touch {
-        tracing::warn!("INSECURE DEV: fake Touch ID and owner check");
-        (bio, owner) = (Arc::new(dev::FakeTouchId), Arc::new(dev::FakeTouchId));
+        tracing::warn!("INSECURE DEV: fake biometrics and owner check");
+        bio = Some(Arc::new(dev::FakeBiometrics));
+        owner = Arc::new(dev::FakeBiometrics);
     }
-    let storage = Arc::new(Storage::open(dir.clone(), keys, hw).expect("storage").with_biometrics(bio));
-    if let Err(e) = storage.identity(&computer_name()) {
-        eprintln!("unseal-agent: {e}");
-        std::process::exit(1);
+    let mut storage = Storage::open(dir, keys, hw).unwrap_or_else(|e| fail(e));
+    if let Some(bio) = bio {
+        storage = storage.with_biometrics(bio);
     }
-    let notifier: Arc<dyn Notifier> = Arc::new(OsaNotifier);
-    let phone = PhoneService::new(storage.clone(), Arc::new(DnsSd), notifier, loopback);
+    let storage = Arc::new(storage);
+    if let Err(e) = storage.identity(&os::computer_name().unwrap_or_else(|| COMPUTER.into())) {
+        fail(e);
+    }
+    let notifier: Arc<dyn Notifier> = Arc::new(os::Notifications);
+    let phone = PhoneService::new(storage.clone(), Arc::new(os::DnsSd), notifier, loopback);
     let mut approvers: Vec<Arc<dyn Approver>> = vec![Arc::new(PhoneApprover::new(phone.clone()))];
     if let Some(a) = BiometricApprover::new(storage.clone()) {
         approvers.push(Arc::new(a));
@@ -102,12 +142,21 @@ fn main() {
     let ag = agent.clone();
     rt.spawn(ctl::serve(ag));
     rt.spawn(browser_socket::serve(listener, backend, provider, any_browser));
-    tracing::info!(socket = %unseal_localipc::socket_path().display(), "agent ready");
+    tracing::info!(at = %Endpoint::Browser.address().display(), "agent ready");
 
+    #[cfg(feature = "insecure-dev")]
+    if let Some(dir) = cli::arg("--ui-shots") {
+        return ui::shots(agent, rt.handle().clone(), dir.into());
+    }
     if cli::flag("--headless") {
         rt.block_on(async { let _ = tokio::signal::ctrl_c().await; });
         return;
     }
-    #[cfg(target_os = "macos")]
-    ui::run(agent, rt.handle().clone());
+    browsers::repair();
+    if browsers::installed() && os::login_item::is_enabled() {
+        os::login_item::set_enabled(true); // with the present place
+    }
+    if let Err(e) = ui::run(agent, rt.handle().clone()) {
+        fail(e);
+    }
 }

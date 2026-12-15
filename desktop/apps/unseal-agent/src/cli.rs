@@ -18,36 +18,66 @@ pub fn dev_flag(name: &str) -> bool {
     given
 }
 
-/// `unseal-agent manifests plan|install|rollback [--home DIR] [--host PATH] [--overwrite-foreign] [--write]`
-/// Dry-run by default; `install` writes only with `--write` (the UI/user must confirm first).
+/// `unseal-agent manifests plan|install|rollback [--host PATH] [--overwrite-foreign] [--write]`
+/// Dry-run by default; `install` writes only with `--write`. The menu does the same after asking.
 pub fn manifests() -> i32 {
     use unseal_manifests as m;
-    let sub = std::env::args().nth(2).unwrap_or_default();
-    let home = std::path::PathBuf::from(arg("--home").or_else(|| std::env::var("HOME").ok()).unwrap_or_default());
-    let host = std::path::PathBuf::from(arg("--host").unwrap_or_else(|| "/Applications/Unseal.app/Contents/MacOS/unseal-nm-host".into()));
-    let backups = unseal_localipc::data_dir().join("manifest-backups");
-    let targets = m::macos_targets(&home);
-    match sub.as_str() {
-        "plan" => {
-            for (t, a) in m::plan(&targets, &host) {
-                println!("{:8} {:?}  {}", t.id, a, m::file_of(&t).display());
-            }
-            0
+
+    use crate::browsers;
+    let host = arg("--host").map(Into::into).unwrap_or_else(browsers::host_path);
+    let (backups, targets) = (browsers::backup_dir(), browsers::targets());
+    let plan = || {
+        for (t, a) in m::plan(&targets, &host) {
+            println!("{:8} {:?}  {}", t.id, a, t.place());
         }
-        "install" => {
-            if !flag("--write") {
-                println!("dry run (add --write to modify {}):", home.display());
-                for (t, a) in m::plan(&targets, &host) {
-                    println!("{:8} {:?}  {}", t.id, a, m::file_of(&t).display());
-                }
-                return 0;
-            }
-            match m::install(&targets, &host, &backups, flag("--overwrite-foreign")) {
-                Ok(d) => { for (id, a) in d { println!("{id}: {a:?}"); } 0 }
-                Err(e) => { eprintln!("{e}"); 1 }
-            }
+        0
+    };
+    match std::env::args().nth(2).as_deref() {
+        Some("plan") => plan(),
+        Some("install") if !flag("--write") => {
+            println!("dry run (add --write to change anything):");
+            plan()
         }
-        "rollback" => match m::rollback(&backups) { Ok(n) => { println!("restored {n} manifest(s)"); 0 } Err(e) => { eprintln!("{e}"); 1 } },
-        _ => { eprintln!("usage: unseal-agent manifests plan|install|rollback"); 2 }
+        Some("install") => match m::install(&targets, &host, &backups, flag("--overwrite-foreign")) {
+            Ok(done) => {
+                done.iter().for_each(|(id, a)| println!("{id}: {a:?}"));
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        Some("rollback") => match m::rollback(&backups) {
+            Ok(n) => {
+                println!("restored {n} manifest(s)");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        _ => {
+            eprintln!("usage: unseal-agent manifests plan|install|rollback");
+            2
+        }
     }
+}
+
+/// `unseal-agent uninstall [--data]`, for the uninstaller: undoes what Unseal has entered for this user.
+/// With `--data` also the saved keys, the pairing and the key in the TPM.
+#[cfg(windows)]
+pub fn uninstall() -> i32 {
+    use crate::{browsers, os};
+    let mut code = 0;
+    if let Err(e) = unseal_manifests::rollback(&browsers::backup_dir()) {
+        eprintln!("browsers: {e}");
+        code = 1;
+    }
+    if let Err(e) = os::forget_user(&unseal_localipc::data_dir(), flag("--data")) {
+        eprintln!("data: {e}");
+        code = 1;
+    }
+    code
 }

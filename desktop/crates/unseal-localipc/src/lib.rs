@@ -1,4 +1,4 @@
-//! nm-host <-> agent protocol over a Unix domain socket.
+//! nm-host <-> agent protocol over a Unix domain socket or, on Windows, a named pipe.
 //!
 //! Frame = `u32be(len) || payload`, payload max 1 MiB (same cap as Native Messaging host->browser).
 //! 1. host -> agent: `Hello` (JSON)
@@ -15,8 +15,6 @@ pub const MAX_FRAME: usize = 1024 * 1024;
 pub struct Hello {
     /// argv[1..] the browser passed to the host (origin or manifest path + extension id)
     pub args: Vec<String>,
-    /// parent pid = the browser
-    pub ppid: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -79,15 +77,35 @@ pub fn nm_write<W: Write>(w: &mut W, payload: &[u8]) -> io::Result<()> {
     w.flush()
 }
 
-/// `~/Library/Application Support/Unseal` (macOS). `UNSEAL_DATA_DIR` overrides (tests, dev).
+/// Where Unseal keeps its files. `UNSEAL_DATA_DIR` overrides (tests, dev).
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("UNSEAL_DATA_DIR") {
         return PathBuf::from(d);
     }
+    if cfg!(windows) {
+        return std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Unseal");
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Library/Application Support/Unseal")
+    if cfg!(target_os = "macos") {
+        return home.join("Library/Application Support/Unseal");
+    }
+    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share")).join("unseal")
 }
 
-pub fn socket_path() -> PathBuf {
-    data_dir().join("ipc.sock")
+/// What the agent listens on.
+#[derive(Clone, Copy, Debug)]
+pub enum Endpoint {
+    /// For `unseal-nm-host`.
+    Browser,
+    /// For `unseal-agent ctl`.
+    Control,
 }
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub use unix::{connect, Reader, Writer};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{connect, exe_of, Reader, Writer};

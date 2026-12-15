@@ -1,0 +1,115 @@
+// The one window of Unseal: the choice of the way to unlock, or a step with a title, a text and up to two buttons.
+// It only draws; every text and decision comes from `src/ui`.
+import { Palette, Button } from "std-widgets.slint";
+import { ChooseMethod, MethodCard, Method, Colors } from "choose_method.slint";
+
+export { MethodCard, Method }
+
+export component SetupWindow inherits Window {
+    /// The choice instead of a step.
+    in property <bool> choice;
+
+    // a step
+    in property <string> heading;
+    in property <string> message;
+    /// The heading is a code to compare.
+    in property <bool> code;
+    in property <bool> has-qr;
+    in property <image> qr;
+    /// Empty: no such button.
+    in property <string> primary-label;
+    in property <string> secondary-label;
+    /// Only in windows the user opened: an unexpected window must not catch typing.
+    in property <bool> return-confirms;
+
+    // the choice
+    in property <MethodCard> biometrics;
+    in property <MethodCard> phone;
+    in property <Method> selected;
+    in property <bool> android;
+    in property <string> note;
+    in property <bool> primary-enabled: true;
+    in property <bool> still;
+    /// See `Stage.moment`.
+    in property <float> moment: -1;
+    private property <duration> started;
+
+    callback primary();
+    callback secondary();
+    callback select(Method);
+    /// The animation starts at its beginning.
+    public function restart() { root.started = animation-tick(); }
+
+    out property <length> content-width: choice ? 520px : 380px;
+    out property <length> content-height: choice ? choice-height : step-height;
+    private property <length> choice-height: 480px;
+    private property <length> step-height: step.preferred-height;
+
+    title: "Unseal";
+    icon: @image-url("../../../packaging/icon/logo.png");
+    background: Palette.background;
+    always-on-top: true;
+    width: content-width;
+    height: content-height;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.secondary();
+                return accept;
+            }
+            if (event.text == Key.Return && root.return-confirms) {
+                root.primary();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    if root.choice: ChooseMethod {
+        x: 0;
+        y: 0;
+        biometrics: root.biometrics;
+        phone: root.phone;
+        selected: root.selected;
+        android: root.android;
+        note: root.note;
+        close-label: root.secondary-label;
+        primary-label: root.primary-label;
+        primary-enabled: root.primary-enabled;
+        still: root.still;
+        moment: root.moment;
+        started: root.started;
+        select(m) => { root.select(m); }
+        close => { root.secondary(); }
+        primary => { root.primary(); }
+        init => { root.choice-height = self.preferred-height; }
+    }
+    step := VerticalLayout {
+        visible: !root.choice;
+        x: 0;
+        y: 0;
+        width: 380px;
+        height: self.preferred-height;
+        padding: 24px;
+        padding-bottom: 20px;
+        spacing: 8px;
+        Text { text: root.heading; font-size: root.code ? 34px : 17px; font-weight: 700; wrap: word-wrap; color: Colors.text; }
+        Text { text: root.message; font-size: 13px; wrap: word-wrap; color: Colors.text; }
+        // not `if`: the height of the window is needed at once, and conditional parts appear only later
+        Rectangle {
+            visible: root.has-qr;
+            height: root.has-qr ? 344px : 0px;
+            Image { width: 332px; height: 332px; source: root.qr; }
+            Image { width: 332px * 0.2361; height: self.width; source: @image-url("../../../packaging/icon/logo.png"); }
+        }
+        HorizontalLayout {
+            height: 32px;
+            alignment: end;
+            spacing: 8px;
+            if root.secondary-label != "": Button { text: root.secondary-label; clicked => { root.secondary(); } }
+            if root.primary-label != "": Button { text: root.primary-label; primary: true; clicked => { root.primary(); } }
+        }
+    }
+}
