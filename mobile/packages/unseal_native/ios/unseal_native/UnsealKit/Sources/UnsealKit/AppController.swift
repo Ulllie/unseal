@@ -375,7 +375,7 @@ public final class AppController {
     }
 
     public func confirmCodes() {
-        guard let ps = pairing else { return }
+        guard let ps = pairing, case .sas = pairUI else { return }
         pairUI = .waitingMac
         Task {
             do {
@@ -399,7 +399,9 @@ public final class AppController {
     public func remove(_ rec: PairingRecord) {
         Task {
             if let s = await monitor?.session(for: rec.desktopId) { await s.unpair() }
-            try? store.delete(desktopId: rec.desktopId)
+            do { try store.delete(desktopId: rec.desktopId) }
+            catch { banner = (error as? UnsealError)?.errorDescription ?? "\(error)" }
+            if repairSuggested == rec.desktopId { repairSuggested = nil }
             reload()
             if monitor != nil { stopMonitoring(); startMonitoring() }
         }

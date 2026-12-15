@@ -276,6 +276,58 @@ import Network
             c.cancelPairing()
         }
     }
+
+    @Test func theCodesAreConfirmedOnce() async throws {
+        let (phoneT, macT) = MemoryFrameTransport.pair()
+        let desktop = FakeDesktop(macT)
+        let greeting = Task {
+            try await desktop.handshake(); _ = try await desktop.recv()
+            try await desktop.send(.helloAck(app: "x", name: "M")); _ = try await desktop.recv()
+        }
+        let (c, _) = pairingController { _ in phoneT }
+        c.beginPairing(uri: "unseal://1")
+        c.confirmCodes()
+        #expect(c.pairUI == .connecting, "there is no code to confirm yet")
+        try await until { showsCode(c) }
+        try await greeting.value
+        let confirmed = Locked(0)
+        Task { while case .pairConfirm = try await desktop.recv() { confirmed.set(confirmed.get() + 1) } }
+        c.confirmCodes()
+        c.confirmCodes()
+        #expect(c.pairUI == .waitingMac)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(confirmed.get() == 1)
+        c.cancelPairing()
+    }
+
+    // MARK: removal
+
+    @Test func removingAMacEndsTheAdviceToPairAgain() async throws {
+        let c = try controller()
+        c.handle(.sessionClosed(desktopId: mac, .macForgotPhone))
+        c.remove(c.records.first { $0.desktopId == other }!)
+        try await until { c.records.count == 1 }
+        #expect(c.repairSuggested == mac, "the advice is about another Mac")
+        c.remove(c.records[0])
+        try await until { c.records.isEmpty }
+        #expect(c.repairSuggested == nil); #expect(c.banner == nil)
+    }
+
+    @Test func aFailedRemovalIsShown() async throws {
+        let c = AppController(backend: FakeProtoBackend(), store: StuckStore(records: try controller().records)) { SoftwareUnlockKeyProvider() }
+        c.remove(c.records[0])
+        try await until { c.banner != nil }
+        #expect(c.banner == UnsealError.keychain(-1).errorDescription)
+        #expect(c.records.count == 2)
+    }
+}
+
+/// Deletes nothing.
+struct StuckStore: PairingStore {
+    let records: [PairingRecord]
+    func all() throws -> [PairingRecord] { records }
+    func save(_ r: PairingRecord) throws {}
+    func delete(desktopId: Data) throws { throw UnsealError.keychain(-1) }
 }
 
 /// Software keys with a question in front of them, in place of Face ID.
