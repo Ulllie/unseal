@@ -59,6 +59,7 @@ public final class AppController {
     public private(set) var failureCount = 0 { didSet { changed() } }
     public private(set) var requestCount = 0 { didSet { changed() } }
     private var flowTask: Task<Void, Never>?
+    private var approval: Task<Void, Never>?
     /// Confirming is enabled a moment after a new request appears: a touch that began on the previous
     /// screen must not confirm another request.
     public private(set) var armed = false { didSet { changed() } }
@@ -77,6 +78,11 @@ public final class AppController {
     private var provider: UnlockKeyProvider?
     private var monitor: RequestsMonitor?
     private var monitorTask: Task<Void, Never>?
+
+    // Replaced by the tests, which have neither a network nor biometrics.
+    var makeMonitor: (ProtoBackend, [PairingRecord]) -> RequestsMonitor = { RequestsMonitor(backend: $0, records: $1) }
+    var providerFor: (PairingRecord) throws -> UnlockKeyProvider = UnlockKeyProviders.provider(for:)
+    var connectForPairing: @Sendable (PairingInvite, ProtoBackend) async throws -> FrameTransport = { try await Connector.connectForPairing($0, backend: $1) }
 
     public init(backend: ProtoBackend, store: PairingStore, makeProvider: () throws -> UnlockKeyProvider = UnlockKeyProviders.makeDefault) {
         self.backend = backend; self.store = store
@@ -100,7 +106,7 @@ public final class AppController {
 
     public func startMonitoring() {
         guard fatal == nil, monitor == nil, !records.isEmpty else { return }
-        let m = RequestsMonitor(backend: backend, records: records)
+        let m = makeMonitor(backend, records)
         monitor = m
         status = "Ищу Mac в сети…"
         monitorTask = Task { [weak self] in
@@ -116,6 +122,7 @@ public final class AppController {
         status = ""
         online = []
         flowTask?.cancel(); flowTask = nil
+        approval?.cancel(); approval = nil
         flow = .idle
         if let m { Task { await m.stop() } }
     }
@@ -132,21 +139,22 @@ public final class AppController {
             pending += reqs.map { PendingItem(desktopId: id, request: $0) }
             if pending.contains(where: { !before.contains($0.id) }) { requestCount += 1 }
             status = ""
-            syncFlow()
+            if case .authenticating(let cur) = flow, cur.desktopId == id, !pending.contains(where: { $0.id == cur.id }) {
+                // Withdrawn while Face ID was on screen: nothing is left to approve.
+                fail(Self.resultTitle(ResultStatus.cancelled.rawValue), Self.resultMessage(ResultStatus.cancelled.rawValue, mac: name(id)), retry: nil)
+            } else {
+                syncFlow()
+            }
         case .result(let id, let rid, let st):
             pending.removeAll { $0.request.rid == rid }
-            switch flow {
-            case .authenticating(let cur), .sending(let cur):
-                guard cur.request.rid == rid else { syncFlow(); return }
-                flowTask?.cancel()
-                if st == ResultStatus.ok.rawValue {
-                    flow = .success(cur); successCount += 1
-                    settle(after: .milliseconds(2400))
-                } else {
-                    if st == ResultStatus.decryptFailed.rawValue { repairSuggested = id }
-                    fail(Self.resultTitle(st), Self.resultMessage(st, mac: name(id)), retry: nil)
-                }
-            default: syncFlow()
+            guard let cur = inFlight, cur.request.rid == rid else { syncFlow(); return }
+            if st == ResultStatus.ok.rawValue, case .sending = flow {
+                flow = .success(cur); successCount += 1
+                settle(after: .milliseconds(2400))
+            } else {
+                // `ok` before the share has left is no success either.
+                if st == ResultStatus.decryptFailed.rawValue { repairSuggested = id }
+                fail(Self.resultTitle(st), Self.resultMessage(st, mac: name(id)), retry: nil)
             }
         case .sessionClosed(let id, let err):
             pending.removeAll { $0.desktopId == id }
@@ -228,8 +236,10 @@ public final class AppController {
         }
     }
 
+    /// Also takes Face ID off the screen.
     private func fail(_ title: String, _ message: String, retry: PendingItem?) {
         flowTask?.cancel(); flowTask = nil
+        approval?.cancel(); approval = nil
         flow = .failure(FlowFailure(title: title, message: message, retry: retry))
         failureCount += 1
     }
@@ -279,23 +289,23 @@ public final class AppController {
         case .failure(let f): guard f.retry?.id == item.id else { return }
         default: return
         }
-        flowTask?.cancel(); flowTask = nil
+        flowTask?.cancel()
         flow = .authenticating(item)
-        Task {
+        // Face ID may take its time. An expired request must not be left on the panel of the system.
+        let left = item.request.remaining()
+        flowTask = Task { [weak self] in
+            try? await Task.sleep(for: left)
+            guard !Task.isCancelled, let self else { return }
+            self.fail(Self.resultTitle(ResultStatus.expired.rawValue),
+                      Self.resultMessage(ResultStatus.expired.rawValue, mac: self.name(item.desktopId)), retry: nil)
+        }
+        approval = Task {
             do {
                 guard let s = await monitor?.session(for: item.desktopId) else { throw UnsealError.connectionClosed }
-                let p = try UnlockKeyProviders.provider(for: rec)
-                try await s.approve(item.request, provider: p)
-                keyFailures[item.desktopId] = nil
-                guard case .authenticating(let cur) = flow, cur.id == item.id else { return }
-                flow = .sending(item)
-                flowTask = Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(10))
-                    guard !Task.isCancelled, let self, case .sending(let c) = self.flow, c.id == item.id else { return }
-                    self.fail("Mac не ответил", "Ключ отправлен, но ответа нет. Проверьте браузер на Mac.", retry: nil)
-                }
+                let p = try providerFor(rec)
+                try await s.approve(item.request, provider: p) { try await self.confirmed(item) }
             } catch let e as UnsealError {
-                guard case .authenticating(let cur) = flow, cur.id == item.id else { return }
+                guard !Task.isCancelled, inFlight?.id == item.id else { return }
                 if e == .biometryCancelled { flow = .idle; syncFlow(); return }   // back to the request
                 if e == .unlockKeyInvalidated {
                     // One failure is no reason to pair again: the system has temporary faults too.
@@ -308,9 +318,23 @@ public final class AppController {
                 if e.suggestsRepairing { repairSuggested = item.desktopId }
                 fail("Не удалось разблокировать", e.errorDescription ?? "", retry: e.suggestsRepairing ? nil : item)
             } catch {
-                guard case .authenticating(let cur) = flow, cur.id == item.id else { return }
+                guard !Task.isCancelled, inFlight?.id == item.id else { return }
                 fail("Не удалось разблокировать", "\(error)", retry: item)
             }
+        }
+    }
+
+    /// Face ID has passed and the share is about to leave. Throws if the request has gone meanwhile.
+    /// The state changes before the share is sent: the Mac may answer sooner than the sending returns.
+    private func confirmed(_ item: PendingItem) throws {
+        guard !Task.isCancelled, case .authenticating(let cur) = flow, cur.id == item.id else { throw CancellationError() }
+        keyFailures[item.desktopId] = nil
+        flow = .sending(item)
+        flowTask?.cancel()
+        flowTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, let self, case .sending(let c) = self.flow, c.id == item.id else { return }
+            self.fail("Mac не ответил", "Ключ отправлен, но ответа нет. Проверьте браузер на Mac.", retry: nil)
         }
     }
 
@@ -323,21 +347,31 @@ public final class AppController {
 
     // MARK: pairing
 
+    /// Ignored while another pairing is running. One that has failed or was cancelled does not count.
     public func beginPairing(uri: String) {
-        guard let provider else { return }
+        guard let provider, pairing == nil else { return }
         pairUI = .connecting
-        let b = backend
+        let b = backend, connect = connectForPairing
         let ps = PairingSession(backend: b, provider: provider, store: store, phoneName: Self.deviceName) { inv in
-            try await Connector.connectForPairing(inv, backend: b)
+            try await connect(inv, b)
         }
         pairing = ps
         Task {
             do {
                 let sas = try await ps.start(uri: uri)
-                pairUI = .sas(sas, await ps.known)
+                let known = await ps.known
+                guard pairing === ps else { await ps.cancel(); return }   // cancelled while connecting
+                pairUI = .sas(sas, known)
             }
-            catch { pairUI = .failed((error as? UnsealError)?.errorDescription ?? "\(error)") }
+            catch { pairingFailed(ps, error) }
         }
+    }
+
+    /// A pairing that was cancelled has nothing more to say: another one may be on screen.
+    private func pairingFailed(_ ps: PairingSession, _ error: Error) {
+        guard pairing === ps else { return }
+        pairing = nil
+        pairUI = .failed((error as? UnsealError)?.errorDescription ?? "\(error)")
     }
 
     public func confirmCodes() {
@@ -345,11 +379,12 @@ public final class AppController {
         pairUI = .waitingMac
         Task {
             do {
-                _ = try await ps.confirm(); reload(); pairUI = .idle; pairing = nil; banner = "Mac добавлен"
+                _ = try await ps.confirm(); reload(); banner = "Mac добавлен"
+                if pairing === ps { pairUI = .idle; pairing = nil }
                 repairSuggested = nil; keyFailures = [:]
                 stopMonitoring(); startMonitoring()      // listen to the new Mac too
             }
-            catch { pairUI = .failed((error as? UnsealError)?.errorDescription ?? "\(error)") }
+            catch { pairingFailed(ps, error) }
         }
     }
 

@@ -80,7 +80,8 @@ public actor DesktopSession {
     }
 
     /// Approve: biometrics → ECDH in the Secure Enclave → HKDF (in unseal-proto) → approve. Z_p and the share are wiped.
-    public func approve(_ req: UnlockRequest, provider: UnlockKeyProvider) async throws {
+    /// `onConfirmed`: biometrics have passed and the share is about to leave. If it throws, nothing is sent.
+    public func approve(_ req: UnlockRequest, provider: UnlockKeyProvider, onConfirmed: @Sendable () async throws -> Void = {}) async throws {
         guard let ch = channel else { throw UnsealError.connectionClosed }
         let reason = "Разблокировать «\(req.account)» в \(req.browser) на \(req.desktop)"
         var zp = try await provider.sharedSecret(blob: record.unlockKeyBlob, peerPublicKey: req.ePub, reason: reason)
@@ -88,6 +89,7 @@ public actor DesktopSession {
         var share = try backend.phoneShare(zp: zp, slotId: req.slotId, desktopId: record.desktopId,
                                            phoneId: record.phoneId, unlockPub: record.unlockPub, ePub: req.ePub)
         defer { share.wipe() }
+        try await onConfirmed()
         try await ch.send(.approve(rid: req.rid, share: share))
     }
 

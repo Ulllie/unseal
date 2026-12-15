@@ -10,7 +10,7 @@ public protocol UnlockKeyProvider: Sendable {
     /// Create a new key. `blob` is kept in the Keychain, `publicKey` is SEC1 uncompressed, 65 B.
     func createKey() throws -> (blob: Data, publicKey: Data)
     /// Z_p = ECDH(P_unlock, ePub): the raw X coordinate, 32 B. Requires biometrics.
-    /// The caller must wipe the result.
+    /// The caller must wipe the result. Cancelling the task takes the question off the screen.
     func sharedSecret(blob: Data, peerPublicKey: Data, reason: String) async throws -> Data
 }
 
@@ -48,7 +48,8 @@ public struct SecureEnclaveUnlockKeyProvider: UnlockKeyProvider {
         do {
             let peer = try P256.KeyAgreement.PublicKey(x963Representation: peerPublicKey)
             let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob, authenticationContext: ctx)
-            let ss = try key.sharedSecretFromKeyAgreement(with: peer)
+            // The call blocks until the user answers; only invalidating the context ends it earlier.
+            let ss = try await withTaskCancellationHandler { try key.sharedSecretFromKeyAgreement(with: peer) } onCancel: { ctx.invalidate() }
             return ss.withUnsafeBytes { Data($0) }
         } catch let e as UnsealError {
             throw e

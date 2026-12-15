@@ -150,6 +150,19 @@ import Network
         #expect(try store.all().isEmpty)
     }
 
+    /// The Mac ends the handshake and says nothing more.
+    @Test func testPairingDoesNotWaitForeverForTheHello() async throws {
+        let (phoneT, macT) = MemoryFrameTransport.pair()
+        let ps = makePairing(backend: FakeProtoBackend(), store: MemoryPairingStore(), desktop: phoneT)
+        let mac = FakeDesktop(macT)
+        Task { try await mac.handshake() }
+        let watchdog = Task { try await Task.sleep(for: .seconds(6)); macT.close() }
+        do { _ = try await ps.start(uri: "unseal://x"); Issue.record() } catch { #expect((error as? UnsealError) == .timeout("hello")) }
+        watchdog.cancel()
+        #expect(await ps.state == .failed)
+        await #expect(throws: UnsealError.connectionClosed) { try await phoneT.send(Data()) }
+    }
+
     // MARK: session
 
     @Test func testSessionApproveSendsShare() async throws {

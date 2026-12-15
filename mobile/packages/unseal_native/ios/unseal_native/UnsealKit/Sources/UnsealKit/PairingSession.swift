@@ -61,7 +61,8 @@ public actor PairingSession {
                                                       psk: inv.pskQR, localPriv: ps.priv, remotePub: inv.desktopStaticPub)
             channel = ch
             try await ch.send(.hello(app: appVersion))
-            guard case .helloAck = try await ch.receive() else { throw UnsealError.protocolViolation("expected hello_ack") }
+            let ack = try await withTimeout(3, "hello") { try await ch.receive() }
+            guard case .helloAck = ack else { throw UnsealError.protocolViolation("expected hello_ack") }
             try await ch.send(.pairReq(phoneId: phoneId, name: phoneName, pUnlock: uk.publicKey))
             let sas = try backend.sas(handshakeHash: ch.handshakeHash)
             state = .awaitingUserCode(sas: sas)
